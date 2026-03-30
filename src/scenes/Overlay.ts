@@ -453,6 +453,10 @@ export class Overlay extends Scene {
 		this.input.keyboard.on("keydown-OPEN_BRACKET", () => {
 			this.rotatePowerLeft();
 		});
+		this.input.keyboard.addKey("I", true);
+		this.input.keyboard.on("keydown-I", () => {
+			this.toggleAuraSelect();
+		});
 
 		this.input.gamepad?.on("down", (_: any, button: { index: number }) => {
 			if (this.input.gamepad?.pad1?.L1) {
@@ -464,6 +468,10 @@ export class Overlay extends Scene {
 			if (button.index === 9) {
 				// Start button
 				this.togglePause();
+			}
+			if (button.index === 8) {
+				// Select button
+				this.toggleAuraSelect();
 			}
 		});
 	}
@@ -505,6 +513,16 @@ export class Overlay extends Scene {
 		} else {
 			this.scene.pause("Game");
 			this.scene.launch("GameMap", { enemyManager: this.enemyManager });
+		}
+	}
+
+	toggleAuraSelect() {
+		if (this.scene.isPaused("Game")) {
+			this.scene.get("AuraSelect")?.scene.stop();
+			this.scene.resume("Game");
+		} else {
+			this.scene.pause("Game");
+			this.scene.launch("AuraSelect");
 		}
 	}
 

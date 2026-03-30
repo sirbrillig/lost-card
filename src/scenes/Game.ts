@@ -2768,7 +2768,7 @@ export class Game extends Scene {
 					heading: getCardNameForPower(card),
 					text:
 						getAuraDescription(card) +
-						"\r\nUse the map screen to change active powers.",
+						`\r\nPress ${getButtonNames(this).auras} to manage aura cards.`,
 				});
 				this.setPlayerHiddenInvincible(false);
 				this.setPlayerStunned(false);

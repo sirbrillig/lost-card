@@ -1110,6 +1110,7 @@ export interface ButtonNames {
 	heal: string;
 	map: string;
 	rotatePower: string;
+	auras: string;
 }
 
 export function getButtonNames(scene: Phaser.Scene): ButtonNames {
@@ -1121,6 +1122,7 @@ export function getButtonNames(scene: Phaser.Scene): ButtonNames {
 				heal: "TRIANGLE (or Y)",
 				map: "START",
 				rotatePower: "L1 and R1",
+				auras: "SELECT",
 			};
 		case "xbox":
 			return {
@@ -1129,6 +1131,7 @@ export function getButtonNames(scene: Phaser.Scene): ButtonNames {
 				heal: "Y",
 				map: "START",
 				rotatePower: "L1 and R1",
+				auras: "BACK",
 			};
 		default:
 			return {
@@ -1137,6 +1140,7 @@ export function getButtonNames(scene: Phaser.Scene): ButtonNames {
 				heal: "R or P",
 				map: "TAB or M",
 				rotatePower: "[ and ]",
+				auras: "I",
 			};
 	}
 }
