@@ -312,6 +312,8 @@ export interface OverlayData {
 	enemyManager: EnemyManager;
 }
 
+type MenuScene = "GameMap" | "AuraSelect";
+
 export class Overlay extends Scene {
 	potions: PotionItem[] = [];
 	potionBar: PotionBar | undefined;
@@ -328,6 +330,7 @@ export class Overlay extends Scene {
 	keyCountLabel: Phaser.GameObjects.BitmapText | undefined;
 	saveMessageTime = 1000;
 	enemyManager: EnemyManager;
+	openMenu: MenuScene | undefined;
 
 	constructor() {
 		super("Overlay");
@@ -335,6 +338,7 @@ export class Overlay extends Scene {
 
 	create(data: OverlayData) {
 		this.enemyManager = data.enemyManager;
+		this.openMenu = undefined;
 		this.keyCount = 0;
 		this.keyCountIcon = undefined;
 		this.keyCountLabel = undefined;
@@ -439,13 +443,17 @@ export class Overlay extends Scene {
 		// Prevent TAB from being taken by browser context
 		this.input.keyboard.addKey("TAB", true);
 		this.input.keyboard.on("keydown-TAB", () => {
-			this.togglePause();
+			this.toggleMenu("GameMap");
 		});
 		this.input.keyboard.on("keydown-ESC", () => {
-			this.togglePause();
+			if (this.openMenu) {
+				this.closeMenu();
+				return;
+			}
+			this.toggleMenu("GameMap");
 		});
 		this.input.keyboard.on("keydown-M", () => {
-			this.togglePause();
+			this.toggleMenu("GameMap");
 		});
 		this.input.keyboard.on("keydown-CLOSED_BRACKET", () => {
 			this.rotatePowerRight();
@@ -455,7 +463,7 @@ export class Overlay extends Scene {
 		});
 		this.input.keyboard.addKey("I", true);
 		this.input.keyboard.on("keydown-I", () => {
-			this.toggleAuraSelect();
+			this.toggleMenu("AuraSelect");
 		});
 
 		this.input.gamepad?.on("down", (_: any, button: { index: number }) => {
@@ -466,12 +474,12 @@ export class Overlay extends Scene {
 				this.rotatePowerRight();
 			}
 			if (button.index === 9) {
-				// Start button
-				this.togglePause();
+				// Start/Menu/Options button
+				this.toggleMenu("GameMap");
 			}
 			if (button.index === 8) {
-				// Select button
-				this.toggleAuraSelect();
+				// Select/View/Create button
+				this.toggleMenu("AuraSelect");
 			}
 		});
 	}
@@ -505,25 +513,32 @@ export class Overlay extends Scene {
 		this.setActivePower(nextPower);
 	}
 
-	togglePause() {
-		// Pause
-		if (this.scene.isPaused("Game")) {
-			this.scene.get("GameMap")?.scene.stop();
-			this.scene.resume("Game");
+	// Opens the menu, closes it if already open, or switches to it if a
+	// different menu is open.
+	toggleMenu(menu: MenuScene) {
+		if (this.openMenu === menu) {
+			this.closeMenu();
+			return;
+		}
+		if (this.openMenu) {
+			this.scene.stop(this.openMenu);
+		} else if (this.scene.isPaused("Game")) {
+			// Paused by something else (eg: a dialog or hit stop).
+			return;
 		} else {
 			this.scene.pause("Game");
-			this.scene.launch("GameMap", { enemyManager: this.enemyManager });
 		}
+		this.openMenu = menu;
+		this.scene.launch(menu, { enemyManager: this.enemyManager });
 	}
 
-	toggleAuraSelect() {
-		if (this.scene.isPaused("Game")) {
-			this.scene.get("AuraSelect")?.scene.stop();
-			this.scene.resume("Game");
-		} else {
-			this.scene.pause("Game");
-			this.scene.launch("AuraSelect");
+	closeMenu() {
+		if (!this.openMenu) {
+			return;
 		}
+		this.scene.stop(this.openMenu);
+		this.openMenu = undefined;
+		this.scene.resume("Game");
 	}
 
 	setActivePower(power: Powers): void {

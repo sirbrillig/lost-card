@@ -13,7 +13,6 @@ import {
 } from "../lib/shared";
 import { config } from "../lib/config";
 
-const topPadding = 0;
 const auraTopPadding = 58;
 const auraLeftPadding = 30;
 const itemSize = 17;
@@ -36,7 +35,7 @@ class Aura {
 		const image = scene.add
 			.image(
 				scene.cameras.main.x + auraLeftPadding + count * itemSize,
-				scene.cameras.main.y + itemSize + topPadding + auraTopPadding,
+				scene.cameras.main.y + itemSize + auraTopPadding,
 				texture,
 				frame
 			)
@@ -102,17 +101,18 @@ export class AuraSelect extends Scene {
 		this.createInputs();
 		this.createAuras();
 
+		// Anchored at the bottom so that wrapped text grows upward.
 		this.add
 			.bitmapText(
 				this.cameras.main.x + itemSize / 2,
-				this.cameras.main.y + this.cameras.main.height - 24,
+				this.cameras.main.y + this.cameras.main.height - 8,
 				"RetroGamingWhiteSmall",
-				`Press ${getButtonNames(this).auras} to close`,
+				`Press ${getButtonNames(this).auras} to resume | ${getButtonNames(this).map} for Map`,
 				12
 			)
 			.setDepth(config.mapDepth)
-			.setMaxWidth(this.cameras.main.width - itemSize / 2)
-			.setOrigin(0);
+			.setMaxWidth(this.cameras.main.width - itemSize)
+			.setOrigin(0, 1);
 	}
 
 	createAuras() {
@@ -173,7 +173,6 @@ export class AuraSelect extends Scene {
 				this.cameras.main.y +
 					selectorTopPadding +
 					itemSize +
-					topPadding +
 					auraTopPadding,
 				"icons1",
 				29
@@ -193,7 +192,7 @@ export class AuraSelect extends Scene {
 		}
 
 		const infoY =
-			this.cameras.main.y + topPadding + auraTopPadding + itemSize + 20;
+			this.cameras.main.y + auraTopPadding + itemSize + 20;
 
 		this.auraName = this.add
 			.bitmapText(
@@ -258,17 +257,13 @@ export class AuraSelect extends Scene {
 		);
 	}
 
-	closeScreen() {
-		this.scene.stop();
-		this.scene.resume("Game");
-	}
-
 	createInputs() {
 		if (!this.input.keyboard) {
 			throw new Error("No keyboard controls could be found");
 		}
 
-		this.input.gamepad?.on("down", (_: any, button: { index: number }) => {
+		// Opening and closing this screen is handled by the Overlay scene.
+		this.input.gamepad?.on("down", () => {
 			if (this.input.gamepad?.pad1?.A) {
 				this.toggleAura();
 			}
@@ -279,9 +274,6 @@ export class AuraSelect extends Scene {
 			if (this.input.gamepad?.pad1?.right) {
 				this.selectedAura += 1;
 				this.drawAuraSelector();
-			}
-			if (button.index === 8) {
-				this.closeScreen();
 			}
 		});
 
@@ -295,18 +287,6 @@ export class AuraSelect extends Scene {
 		this.input.keyboard.on("keydown-RIGHT", () => {
 			this.selectedAura += 1;
 			this.drawAuraSelector();
-		});
-		this.input.keyboard.on("keydown-I", () => {
-			this.closeScreen();
-		});
-		this.input.keyboard.on("keydown-ESC", () => {
-			this.closeScreen();
-		});
-		this.input.keyboard.on("keydown-TAB", () => {
-			this.closeScreen();
-		});
-		this.input.keyboard.on("keydown-M", () => {
-			this.closeScreen();
 		});
 	}
 

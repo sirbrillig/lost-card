@@ -12,6 +12,7 @@ import { getMap, getPlayerOrThrow } from "../lib/components";
 
 const topPadding = 35;
 const itemSize = 17;
+const titleHeight = 24;
 
 export class GameMap extends Scene {
 	constructor() {
@@ -35,19 +36,31 @@ export class GameMap extends Scene {
 			.setOrigin(0)
 			.setAlpha(0.9);
 
-		this.createMap();
-
 		this.add
 			.bitmapText(
 				this.cameras.main.x + itemSize / 2,
-				this.cameras.main.y + this.cameras.main.height - 24,
+				this.cameras.main.y + topPadding + 8,
+				"RetroGamingWhiteSmall",
+				"Map",
+				12
+			)
+			.setDepth(config.mapDepth)
+			.setOrigin(0);
+
+		this.createMap();
+
+		// Anchored at the bottom so that wrapped text grows upward.
+		this.add
+			.bitmapText(
+				this.cameras.main.x + itemSize / 2,
+				this.cameras.main.y + this.cameras.main.height - 8,
 				"RetroGamingWhiteSmall",
 				`Press ${getButtonNames(this).map} to resume | ${getButtonNames(this).auras} for Aura Cards`,
 				12
 			)
 			.setDepth(config.mapDepth)
-			.setMaxWidth(this.cameras.main.width - itemSize / 2)
-			.setOrigin(0);
+			.setMaxWidth(this.cameras.main.width - itemSize)
+			.setOrigin(0, 1);
 	}
 
 	drawVisitedRooms(mapScale: number, mapOffset: { x: number; y: number }) {
@@ -78,8 +91,22 @@ export class GameMap extends Scene {
 		});
 	}
 
-	getMapOffset(): { x: number; y: number } {
-		return { x: 50, y: topPadding + 15 };
+	// Centers the full map horizontally and places it below the title.
+	getMapOffset(mapScale: number): { x: number; y: number } {
+		const rooms = getRooms(getMap());
+		const minX = Math.min(...rooms.map((room) => room.x ?? 0));
+		const maxX = Math.max(
+			...rooms.map((room) => (room.x ?? 0) + (room.width ?? 0))
+		);
+		const minY = Math.min(...rooms.map((room) => room.y ?? 0));
+		const mapWidth = (maxX - minX) * mapScale;
+		return {
+			x:
+				this.cameras.main.x +
+				(this.cameras.main.width - mapWidth) / 2 -
+				minX * mapScale,
+			y: this.cameras.main.y + topPadding + titleHeight - minY * mapScale,
+		};
 	}
 
 	drawPlayerOnMap(mapScale: number, mapOffset: { x: number; y: number }): void {
@@ -118,7 +145,7 @@ export class GameMap extends Scene {
 
 	createMap() {
 		const mapScale = 0.04;
-		const mapOffset = this.getMapOffset();
+		const mapOffset = this.getMapOffset(mapScale);
 		this.drawVisitedRooms(mapScale, mapOffset);
 		this.drawPlayerOnMap(mapScale, mapOffset);
 	}

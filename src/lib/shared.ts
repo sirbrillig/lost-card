@@ -1120,18 +1120,18 @@ export function getButtonNames(scene: Phaser.Scene): ButtonNames {
 				ok: "X (or A)",
 				power: "SQUARE (or X)",
 				heal: "TRIANGLE (or Y)",
-				map: "START",
+				map: "OPTIONS",
 				rotatePower: "L1 and R1",
-				auras: "SELECT",
+				auras: "CREATE/SHARE",
 			};
 		case "xbox":
 			return {
 				ok: "A",
 				power: "X",
 				heal: "Y",
-				map: "START",
+				map: "MENU",
 				rotatePower: "L1 and R1",
-				auras: "BACK",
+				auras: "VIEW",
 			};
 		default:
 			return {
