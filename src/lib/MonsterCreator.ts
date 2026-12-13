@@ -146,6 +146,14 @@ export class MonsterCreator {
 			location.x,
 			location.y
 		);
+		// Map creatures are tile objects whose origin is the bottom-left corner.
+		// Put the monster's hitbox (its "feet") in the center of that tile so
+		// that the tile it is placed on in the map is the tile it stands on.
+		const tileSize = 16;
+		monster.alignHitboxCenterTo(
+			location.x + tileSize / 2,
+			location.y - tileSize / 2
+		);
 		if (properties?.doNotRespawn) {
 			monster.doNotRespawn = properties.doNotRespawn;
 		}

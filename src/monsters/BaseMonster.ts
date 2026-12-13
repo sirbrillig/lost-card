@@ -5,7 +5,6 @@ import {
 	isPointInRoom,
 	isRectangle,
 	knockBack,
-	getSpriteFeetPosition,
 	SpriteDirection,
 	SpriteUp,
 } from "../lib/shared";
@@ -145,6 +144,21 @@ export class BaseMonster extends Phaser.Physics.Arcade.Sprite {
 		}
 	}
 
+	alignHitboxCenterTo(x: number, y: number): void {
+		if (!this.body) {
+			return;
+		}
+		// The body's position and center are not updated from its offset until
+		// the next physics step, so calculate the hitbox center from its offset.
+		const hitboxOffsetX =
+			(this.body.offset.x + this.body.halfWidth - this.displayOriginX) *
+			this.scaleX;
+		const hitboxOffsetY =
+			(this.body.offset.y + this.body.halfHeight - this.displayOriginY) *
+			this.scaleY;
+		this.setPosition(x - hitboxOffsetX, y - hitboxOffsetY);
+	}
+
 	getInitialState(): string {
 		throw new Error("getInitialState must be overridden");
 	}
@@ -258,9 +272,12 @@ export class BaseMonster extends Phaser.Physics.Arcade.Sprite {
 		if (!this.body || !isDynamicSprite(this)) {
 			throw new Error("Could not update monster");
 		}
-		const bottomCenter = getSpriteFeetPosition(this);
+		// The hitbox is already positioned at the monster's base, so use its
+		// center rather than the sprite's bottom edge, which varies with sprite
+		// size and can extend into the tile below.
+		const feet = this.body.center;
 		const landLayer = TilemapLayer.get("Background");
-		let tile = landLayer?.getTileAtWorldXY(bottomCenter.x, bottomCenter.y);
+		let tile = landLayer?.getTileAtWorldXY(feet.x, feet.y);
 		if (!tile?.properties.isHole) {
 			return false;
 		}
