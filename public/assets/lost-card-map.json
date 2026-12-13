@@ -17182,9 +17182,19 @@
                          "value":false
                         }, 
                         {
+                         "name":"pauseDuration",
+                         "type":"int",
+                         "value":400
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"int",
+                         "value":45
+                        }, 
+                        {
                          "name":"timeBeforeActivate",
                          "type":"int",
-                         "value":500
+                         "value":300
                         }],
                  "rotation":0,
                  "type":"",
@@ -17207,7 +17217,7 @@
                         {
                          "name":"facing",
                          "type":"int",
-                         "value":1
+                         "value":3
                         }, 
                         {
                          "name":"isBoss",
@@ -17225,9 +17235,19 @@
                          "value":false
                         }, 
                         {
+                         "name":"pauseDuration",
+                         "type":"int",
+                         "value":400
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"int",
+                         "value":45
+                        }, 
+                        {
                          "name":"timeBeforeActivate",
                          "type":"int",
-                         "value":500
+                         "value":300
                         }],
                  "rotation":0,
                  "type":"",
@@ -17268,9 +17288,19 @@
                          "value":false
                         }, 
                         {
+                         "name":"pauseDuration",
+                         "type":"int",
+                         "value":300
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"int",
+                         "value":40
+                        }, 
+                        {
                          "name":"timeBeforeActivate",
                          "type":"int",
-                         "value":500
+                         "value":600
                         }],
                  "rotation":0,
                  "type":"",
@@ -17293,7 +17323,7 @@
                         {
                          "name":"facing",
                          "type":"int",
-                         "value":1
+                         "value":3
                         }, 
                         {
                          "name":"isBoss",
@@ -17311,9 +17341,19 @@
                          "value":false
                         }, 
                         {
+                         "name":"pauseDuration",
+                         "type":"int",
+                         "value":300
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"int",
+                         "value":35
+                        }, 
+                        {
                          "name":"timeBeforeActivate",
                          "type":"int",
-                         "value":500
+                         "value":100
                         }],
                  "rotation":0,
                  "type":"",
@@ -17336,7 +17376,7 @@
                         {
                          "name":"facing",
                          "type":"int",
-                         "value":1
+                         "value":3
                         }, 
                         {
                          "name":"isBoss",
@@ -17354,9 +17394,19 @@
                          "value":false
                         }, 
                         {
+                         "name":"pauseDuration",
+                         "type":"int",
+                         "value":400
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"int",
+                         "value":50
+                        }, 
+                        {
                          "name":"timeBeforeActivate",
                          "type":"int",
-                         "value":500
+                         "value":900
                         }],
                  "rotation":0,
                  "type":"",
@@ -17397,9 +17447,19 @@
                          "value":false
                         }, 
                         {
+                         "name":"pauseDuration",
+                         "type":"int",
+                         "value":300
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"int",
+                         "value":55
+                        }, 
+                        {
                          "name":"timeBeforeActivate",
                          "type":"int",
-                         "value":500
+                         "value":100
                         }],
                  "rotation":0,
                  "type":"",

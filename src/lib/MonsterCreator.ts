@@ -170,6 +170,16 @@ export class MonsterCreator {
 			(monster as unknown as { moveUpDown: boolean }).moveUpDown =
 				properties.moveUpDown;
 		}
+		if (properties?.speed !== undefined && "speed" in monster) {
+			(monster as unknown as { speed: number }).speed = properties.speed;
+		}
+		if (
+			properties?.pauseDuration !== undefined &&
+			"pauseDuration" in monster
+		) {
+			(monster as unknown as { pauseDuration: number }).pauseDuration =
+				properties.pauseDuration;
+		}
 		monster.once(Events.MonsterDefeated, () => {
 			if (monster.doNotRespawn) {
 				this.#rememberMonsterDefeated(name);

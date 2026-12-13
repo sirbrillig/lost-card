@@ -1420,6 +1420,8 @@ export interface MapMonsterProperties {
 	isMiniBoss?: boolean;
 	facing?: number;
 	moveUpDown?: boolean;
+	speed?: number;
+	pauseDuration?: number;
 }
 
 export interface TiledObjectProperty {
@@ -1450,6 +1452,12 @@ export function getPropertiesFromPoint(
 		}
 		if (property.name === "moveUpDown") {
 			result.moveUpDown = Boolean(property.value);
+		}
+		if (property.name === "speed") {
+			result.speed = parseInt(String(property.value));
+		}
+		if (property.name === "pauseDuration") {
+			result.pauseDuration = parseInt(String(property.value));
 		}
 	});
 	return result;

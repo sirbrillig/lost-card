@@ -10970,42 +10970,54 @@
    <properties>
     <property name="facing" type="int" value="1"/>
     <property name="moveUpDown" type="bool" value="false"/>
-    <property name="timeBeforeActivate" type="int" value="500"/>
+    <property name="pauseDuration" type="int" value="400"/>
+    <property name="speed" type="int" value="45"/>
+    <property name="timeBeforeActivate" type="int" value="300"/>
    </properties>
   </object>
   <object id="2114" name="EvilFog" gid="2713" x="976" y="1696" width="16" height="16">
    <properties>
-    <property name="facing" type="int" value="1"/>
+    <property name="facing" type="int" value="3"/>
     <property name="moveUpDown" type="bool" value="false"/>
-    <property name="timeBeforeActivate" type="int" value="500"/>
+    <property name="pauseDuration" type="int" value="400"/>
+    <property name="speed" type="int" value="45"/>
+    <property name="timeBeforeActivate" type="int" value="300"/>
    </properties>
   </object>
   <object id="2115" name="EvilFog" gid="2713" x="960" y="1728" width="16" height="16">
    <properties>
     <property name="facing" type="int" value="1"/>
     <property name="moveUpDown" type="bool" value="false"/>
-    <property name="timeBeforeActivate" type="int" value="500"/>
+    <property name="pauseDuration" type="int" value="300"/>
+    <property name="speed" type="int" value="40"/>
+    <property name="timeBeforeActivate" type="int" value="600"/>
    </properties>
   </object>
   <object id="2116" name="EvilFog" gid="2713" x="992" y="1760" width="16" height="16">
    <properties>
-    <property name="facing" type="int" value="1"/>
+    <property name="facing" type="int" value="3"/>
     <property name="moveUpDown" type="bool" value="false"/>
-    <property name="timeBeforeActivate" type="int" value="500"/>
+    <property name="pauseDuration" type="int" value="300"/>
+    <property name="speed" type="int" value="35"/>
+    <property name="timeBeforeActivate" type="int" value="100"/>
    </properties>
   </object>
   <object id="2117" name="EvilFog" gid="2713" x="944" y="1664" width="16" height="16">
    <properties>
-    <property name="facing" type="int" value="1"/>
+    <property name="facing" type="int" value="3"/>
     <property name="moveUpDown" type="bool" value="false"/>
-    <property name="timeBeforeActivate" type="int" value="500"/>
+    <property name="pauseDuration" type="int" value="400"/>
+    <property name="speed" type="int" value="50"/>
+    <property name="timeBeforeActivate" type="int" value="900"/>
    </properties>
   </object>
   <object id="2118" name="EvilFog" gid="2713" x="880" y="1648" width="16" height="16">
    <properties>
     <property name="facing" type="int" value="1"/>
     <property name="moveUpDown" type="bool" value="false"/>
-    <property name="timeBeforeActivate" type="int" value="500"/>
+    <property name="pauseDuration" type="int" value="300"/>
+    <property name="speed" type="int" value="55"/>
+    <property name="timeBeforeActivate" type="int" value="100"/>
    </properties>
   </object>
   <object id="2119" name="EvilFog" gid="2713" x="928" y="1856" width="16" height="16">
