@@ -139,7 +139,11 @@ export class Game extends Scene {
 	heartCardTimer: Phaser.Time.TimerEvent | undefined;
 	healTimer: Phaser.Time.TimerEvent | undefined;
 	shieldTimer: Phaser.Time.TimerEvent | undefined;
+	#shieldBubble: Phaser.GameObjects.Arc | undefined;
 	#cayoteTimer: Phaser.Time.TimerEvent | undefined;
+	#featherFloatEmitter:
+		| Phaser.GameObjects.Particles.ParticleEmitter
+		| undefined;
 	cachedTilesInRoom: Phaser.Tilemaps.Tile[] | undefined;
 	#lastPlayerPosition: Phaser.Math.Vector2 | undefined;
 
@@ -178,6 +182,10 @@ export class Game extends Scene {
 		this.lastPowerAt = 0;
 		this.enteredRoomAt = 0;
 		this.isGameOver = false;
+		this.shieldTimer = undefined;
+		this.#shieldBubble = undefined;
+		this.#cayoteTimer = undefined;
+		this.#featherFloatEmitter = undefined;
 
 		this.cameras.main.fadeIn(config.sceneStartFadeTime);
 		this.#setUpTileMap();
@@ -578,7 +586,6 @@ export class Game extends Scene {
 	}
 
 	#startHealTimer(): void {
-		this.#resetShield();
 		if (this.healTimer) {
 			return;
 		}
@@ -913,17 +920,6 @@ export class Game extends Scene {
 	}
 
 	activateAttack() {
-		this.#resetShield();
-		if (!this.shieldTimer && isAuraActive(this.registry, "ShieldCard")) {
-			InvinciblePlayerEffect.set("shielded", true);
-			this.shieldTimer = this.time.addEvent({
-				delay: config.shieldCardTime,
-				callback: () => {
-					this.#resetShield();
-				},
-			});
-		}
-
 		const player = getPlayerOrThrow();
 		player.body.setVelocity(0);
 		const sword = getPhysicsSpriteOrThrow("sword");
@@ -980,7 +976,6 @@ export class Game extends Scene {
 	}
 
 	activatePower() {
-		this.#resetShield();
 		const activePower = this.getActivePower();
 		if (!activePower) {
 			return;
@@ -2580,6 +2575,7 @@ export class Game extends Scene {
 				case "MountainCard":
 				case "SwordCard":
 				case "FishCard":
+				case "FeatherCard":
 				case "HeartCard":
 				case "PotionCard":
 				case "HurtCard":
@@ -3935,7 +3931,12 @@ export class Game extends Scene {
 		) {
 			return;
 		}
+		if (this.#shieldBubble) {
+			this.#popShieldBubble();
+			return;
+		}
 		this.hitSound.play();
+		this.#restartShieldRecharge();
 
 		InvinciblePlayerEffect.set("beingHit", true);
 		this.enemyCollider.active = false;
@@ -4720,7 +4721,6 @@ export class Game extends Scene {
 				this.playWalkSound();
 				this.finishPlayerAppear();
 				MainEvents.emit(Events.PlayerMoved);
-				this.#resetShield();
 				break;
 			case SpriteRight:
 				player.setFlipX(true);
@@ -4728,21 +4728,18 @@ export class Game extends Scene {
 				this.playWalkSound();
 				this.finishPlayerAppear();
 				MainEvents.emit(Events.PlayerMoved);
-				this.#resetShield();
 				break;
 			case SpriteUp:
 				player.anims.play("up-walk", true);
 				this.playWalkSound();
 				this.finishPlayerAppear();
 				MainEvents.emit(Events.PlayerMoved);
-				this.#resetShield();
 				break;
 			case SpriteDown:
 				player.anims.play("down-walk", true);
 				this.playWalkSound();
 				this.finishPlayerAppear();
 				MainEvents.emit(Events.PlayerMoved);
-				this.#resetShield();
 				break;
 			default:
 				this.walkSound.stop();
@@ -4756,12 +4753,6 @@ export class Game extends Scene {
 				}
 		}
 		this.resetPlayerHitBox();
-	}
-
-	#resetShield(): void {
-		InvinciblePlayerEffect.set("shielded", false);
-		this.shieldTimer?.remove();
-		this.shieldTimer = undefined;
 	}
 
 	playWalkSound() {
@@ -4830,6 +4821,115 @@ export class Game extends Scene {
 		});
 	}
 
+	#updateShieldCard(): void {
+		if (!isAuraActive(this.registry, "ShieldCard")) {
+			this.#shieldBubble?.destroy();
+			this.#shieldBubble = undefined;
+			this.shieldTimer?.remove();
+			this.shieldTimer = undefined;
+			return;
+		}
+		const player = getPlayerOrThrow();
+		if (!this.#shieldBubble && !this.shieldTimer) {
+			this.#createShieldBubble();
+		}
+		this.#shieldBubble?.setPosition(
+			player.body.center.x,
+			player.body.center.y - 2
+		);
+		this.#shieldBubble?.setVisible(player.visible && !this.isPlayerFalling());
+	}
+
+	#createShieldBubble(): void {
+		const player = getPlayerOrThrow();
+		const bubble = this.add.circle(
+			player.body.center.x,
+			player.body.center.y - 2,
+			config.shieldBubbleRadius,
+			config.shieldBubbleColor,
+			0.15
+		);
+		bubble.setStrokeStyle(1, config.shieldBubbleColor, 0.8);
+		bubble.setDepth(config.effectDepth);
+		bubble.postFX?.addGlow(config.shieldBubbleColor, 1, 0, false, 0.1, 6);
+		this.#shieldBubble = bubble;
+
+		// Grow in, then gently pulse so it reads as a living bubble.
+		bubble.setScale(0);
+		this.tweens.add({
+			targets: bubble,
+			scale: 1,
+			duration: 300,
+			ease: "Back.easeOut",
+			onComplete: () => {
+				this.tweens.add({
+					targets: bubble,
+					scale: 1.08,
+					alpha: 0.8,
+					duration: 700,
+					yoyo: true,
+					repeat: -1,
+					ease: "Sine.easeInOut",
+				});
+			},
+		});
+	}
+
+	#popShieldBubble(): void {
+		const bubble = this.#shieldBubble;
+		if (!bubble) {
+			return;
+		}
+		this.#shieldBubble = undefined;
+		this.tweens.killTweensOf(bubble);
+		this.iceSound.play();
+		vibrate(this, 1, 150);
+
+		const emitter = this.add.particles(bubble.x, bubble.y, "player-hit", {
+			frame: [0, 1],
+			lifespan: 400,
+			speed: { min: 60, max: 120 },
+			scale: { start: 0.3, end: 0 },
+			tint: config.shieldBubbleColor,
+			emitting: false,
+		});
+		emitter.setDepth(config.effectDepth);
+		emitter.explode(12);
+		emitter.once(Phaser.GameObjects.Particles.Events.COMPLETE, () => {
+			emitter.destroy();
+		});
+		this.tweens.add({
+			targets: bubble,
+			scale: 1.6,
+			alpha: 0,
+			duration: 200,
+			onComplete: () => bubble.destroy(),
+		});
+
+		// Give the player a moment to get away from whatever popped the bubble.
+		InvinciblePlayerEffect.set("shielded", true);
+		this.time.addEvent({
+			delay: config.postHitInvincibilityTime,
+			callback: () => {
+				InvinciblePlayerEffect.set("shielded", false);
+			},
+		});
+		this.#restartShieldRecharge();
+	}
+
+	#restartShieldRecharge(): void {
+		if (!isAuraActive(this.registry, "ShieldCard") || this.#shieldBubble) {
+			return;
+		}
+		this.shieldTimer?.remove();
+		this.shieldTimer = this.time.addEvent({
+			delay: config.shieldCardRechargeTime,
+			callback: () => {
+				this.shieldTimer = undefined;
+			},
+		});
+	}
+
 	updateStatusIcon() {
 		const player = getPlayerOrThrow();
 		if (this.statusIcon) {
@@ -4881,28 +4981,80 @@ export class Game extends Scene {
 		if (!isInHole) {
 			this.#cayoteTimer?.remove();
 			this.#cayoteTimer = undefined;
+			this.#stopFeatherFloat();
 		}
 		if (this.#cayoteTimer) {
 			return;
 		}
 		if (isInHole) {
-			const player = getPlayerOrThrow();
-			const bottomCenter = getSpriteFeetPosition(player);
-			let tile = this.landLayer.getTileAtWorldXY(
-				bottomCenter.x,
-				bottomCenter.y
-			);
-			const bounds = tile.getBounds();
-			if (!isRectangle(bounds)) {
-				return;
+			const isFeatherCardActive = isAuraActive(this.registry, "FeatherCard");
+			if (isFeatherCardActive) {
+				this.#startFeatherFloat();
 			}
 			this.#cayoteTimer = this.time.addEvent({
-				delay: config.cayoteTime,
+				delay: isFeatherCardActive
+					? config.featherCardFloatTime
+					: config.cayoteTime,
 				callback: () => {
-					this.#makePlayerFall(bounds);
+					this.#stopFeatherFloat();
+					// Fall into the hole the player is over now, which may not be the
+					// one they first stepped onto if they floated across several.
+					const bounds = this.#getHoleUnderPlayerBounds();
+					if (bounds) {
+						this.#makePlayerFall(bounds);
+					}
 				},
 			});
 		}
+	}
+
+	#getHoleUnderPlayerBounds(): Phaser.Geom.Rectangle | undefined {
+		const player = getPlayerOrThrow();
+		const bottomCenter = getSpriteFeetPosition(player);
+		const tile = this.landLayer.getTileAtWorldXY(
+			bottomCenter.x,
+			bottomCenter.y
+		);
+		const bounds = tile?.getBounds();
+		if (!isRectangle(bounds)) {
+			return undefined;
+		}
+		return bounds;
+	}
+
+	#startFeatherFloat(): void {
+		if (this.#featherFloatEmitter) {
+			return;
+		}
+		const player = getPlayerOrThrow();
+		// Small puffs trail from the player's feet while they float.
+		const emitter = this.add.particles(0, 0, "cloud-power", {
+			frame: [6, 7, 8],
+			follow: player,
+			followOffset: { x: 0, y: 8 },
+			lifespan: 400,
+			frequency: 60,
+			speed: { min: 5, max: 15 },
+			angle: { min: 60, max: 120 },
+			scale: { start: 0.25, end: 0.05 },
+			alpha: { start: 0.7, end: 0 },
+			tint: 0xffffff,
+		});
+		emitter.setDepth(player.depth - 1);
+		this.#featherFloatEmitter = emitter;
+	}
+
+	#stopFeatherFloat(): void {
+		const emitter = this.#featherFloatEmitter;
+		if (!emitter) {
+			return;
+		}
+		this.#featherFloatEmitter = undefined;
+		emitter.stop();
+		this.time.addEvent({
+			delay: 400,
+			callback: () => emitter.destroy(),
+		});
 	}
 
 	updatePlayer(): void {
@@ -4926,6 +5078,7 @@ export class Game extends Scene {
 		this.#playerSensor.update();
 		this.updateHealEffectPosition();
 		this.updateHeartCard();
+		this.#updateShieldCard();
 
 		if (this.#isPressingHeal() && this.healTimer) {
 			player.body.setVelocity(0);

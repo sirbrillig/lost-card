@@ -109,7 +109,8 @@ export type Auras =
 	| "SwordCard"
 	| "MountainCard"
 	| "ClockCard"
-	| "FishCard";
+	| "FishCard"
+	| "FeatherCard";
 
 export type Powers =
 	| "IceCard"
@@ -138,6 +139,7 @@ export const auraOrder: Auras[] = [
 	"ShieldCard",
 	"ClockCard",
 	"FishCard",
+	"FeatherCard",
 ];
 
 export function isSpriteDirection(
@@ -209,6 +211,8 @@ export function getIconForCard(power: Powers | Auras): {
 	switch (power) {
 		case "FishCard":
 			return { texture: "cards", frame: 68 };
+		case "FeatherCard":
+			return { texture: "cards", frame: 44 };
 		case "ClockCard":
 			return { texture: "cards", frame: 43 };
 		case "RangeCard":
@@ -226,7 +230,7 @@ export function getIconForCard(power: Powers | Auras): {
 		case "PotionCard":
 			return { texture: "cards", frame: 48 };
 		case "WindCard":
-			return { texture: "cards", frame: 44 };
+			return { texture: "cards", frame: 22 };
 		case "IceCard":
 			return { texture: "cards", frame: 19 };
 		case "PlantCard":
@@ -1163,6 +1167,8 @@ export function getCardNameForPower(card: Powers | Auras): string {
 			return "Mountain Card";
 		case "FishCard":
 			return "Fish Card";
+		case "FeatherCard":
+			return "Feather Card";
 		case "ClockCard":
 			return "Clock Card";
 		case "SwordCard":
@@ -1196,6 +1202,8 @@ export function getAuraDescription(card: Auras): string {
 	switch (card) {
 		case "FishCard":
 			return "You can walk through water or lava safely.";
+		case "FeatherCard":
+			return "You can float over holes for a moment before falling.";
 		case "ClockCard":
 			return "Your powers can be used more frequently.";
 		case "PotionCard":
@@ -1209,7 +1217,7 @@ export function getAuraDescription(card: Auras): string {
 		case "SwordCard":
 			return "Your sword will deal more damage per hit.";
 		case "ShieldCard":
-			return "You can block attacks when you are attacking.";
+			return "A bubble blocks one hit, then slowly returns.";
 		case "RangeCard":
 			return "Your attacks will reach further.";
 	}
