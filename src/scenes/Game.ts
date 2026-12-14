@@ -53,6 +53,7 @@ import {
 	getSpriteFeetPosition,
 	getCardNameForPower,
 	getActiveAuras,
+	getMaxActiveAuras,
 	activateAura,
 	knockBack,
 	addVisitedRoom,
@@ -2661,6 +2662,9 @@ export class Game extends Scene {
 				case "Key":
 					this.pickUpKey();
 					break;
+				case "AuraCrystal":
+					this.pickUpAuraCrystal();
+					break;
 				default:
 					return;
 			}
@@ -2721,6 +2725,22 @@ export class Game extends Scene {
 
 	getKeyCount(): number {
 		return getDataFromRegistry(this.registry, "keyCount") ?? 0;
+	}
+
+	pickUpAuraCrystal() {
+		const crystalsFound =
+			getDataFromRegistry(this.registry, "AuraCrystalsFound") ?? 0;
+		saveDataToRegistry(this.registry, "AuraCrystalsFound", crystalsFound + 1);
+		this.sound.play("bonus");
+		this.sound.get("bonus").on(Phaser.Sound.Events.COMPLETE, () => {
+			this.stopSoundEffects();
+		});
+		this.showDialog({
+			heading: "An Aura Crystal!",
+			text: `You can now have ${getMaxActiveAuras(
+				this.registry
+			)} aura cards active at once.`,
+		});
 	}
 
 	pickUpKey() {
@@ -4110,7 +4130,9 @@ export class Game extends Scene {
 
 	equipAura(card: Auras): void {
 		addFoundAura(this.registry, card);
-		if (getActiveAuras(this.registry).length < config.maxActiveAuras) {
+		if (
+			getActiveAuras(this.registry).length < getMaxActiveAuras(this.registry)
+		) {
 			activateAura(this.registry, card);
 		}
 		MainEvents.emit(Events.AuraEquipped);

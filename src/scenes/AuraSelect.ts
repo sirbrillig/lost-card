@@ -3,6 +3,7 @@ import {
 	getFoundAuras,
 	getIconForCard,
 	getActiveAuras,
+	getMaxActiveAuras,
 	activateAura,
 	deactivateAura,
 	isAuraActive,
@@ -141,7 +142,7 @@ export class AuraSelect extends Scene {
 				this.cameras.main.x + itemSize / 2,
 				this.cameras.main.y + 25,
 				"RetroGamingWhiteSmall",
-				`Select up to ${config.maxActiveAuras} aura cards to be active`,
+				`Select up to ${getMaxActiveAuras(this.registry)} aura cards to be active`,
 				12
 			)
 			.setDepth(config.mapDepth)
@@ -241,7 +242,7 @@ export class AuraSelect extends Scene {
 		const isActive = this.auras[this.selectedAura].isSelected;
 		if (
 			!isActive &&
-			getActiveAuras(this.registry).length < config.maxActiveAuras
+			getActiveAuras(this.registry).length < getMaxActiveAuras(this.registry)
 		) {
 			this.auras[this.selectedAura].isSelected = true;
 			activateAura(

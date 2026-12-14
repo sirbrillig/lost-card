@@ -157,11 +157,13 @@ export function isSpriteDirection(
 }
 
 export function getFoundAuras(registry: Phaser.Data.DataManager): Auras[] {
-	return getDataFromRegistry(registry, "AurasFound") ?? [];
+	// Remove duplicates that older saves may contain.
+	return [...new Set(getDataFromRegistry(registry, "AurasFound") ?? [])];
 }
 
 export function getFoundPowers(registry: Phaser.Data.DataManager): Powers[] {
-	return getDataFromRegistry(registry, "PowersFound") ?? [];
+	// Remove duplicates that older saves may contain.
+	return [...new Set(getDataFromRegistry(registry, "PowersFound") ?? [])];
 }
 
 export function addFoundPower(
@@ -169,8 +171,18 @@ export function addFoundPower(
 	power: Powers
 ): void {
 	const powers = getFoundPowers(registry);
+	if (powers.includes(power)) {
+		return;
+	}
 	powers.push(power);
 	saveDataToRegistry(registry, "PowersFound", powers);
+}
+
+export function getMaxActiveAuras(registry: Phaser.Data.DataManager): number {
+	return (
+		config.maxActiveAuras +
+		(getDataFromRegistry(registry, "AuraCrystalsFound") ?? 0)
+	);
 }
 
 export function addFoundAura(
@@ -178,6 +190,9 @@ export function addFoundAura(
 	aura: Auras
 ): void {
 	const auras = getFoundAuras(registry);
+	if (auras.includes(aura)) {
+		return;
+	}
 	auras.push(aura);
 	saveDataToRegistry(registry, "AurasFound", auras);
 }
@@ -197,13 +212,17 @@ export function deactivateAura(registry: Phaser.Data.DataManager, aura: Auras) {
 
 export function activateAura(registry: Phaser.Data.DataManager, aura: Auras) {
 	const auras = getActiveAuras(registry);
+	if (auras.includes(aura)) {
+		return;
+	}
 	auras.push(aura);
 	saveDataToRegistry(registry, "ActiveAuras", auras);
 	MainEvents.emit(Events.AuraEquipped);
 }
 
 export function getActiveAuras(registry: Phaser.Data.DataManager): Auras[] {
-	return getDataFromRegistry(registry, "ActiveAuras") ?? [];
+	// Remove duplicates that older saves may contain.
+	return [...new Set(getDataFromRegistry(registry, "ActiveAuras") ?? [])];
 }
 
 export function getIconForCard(power: Powers | Auras): {
@@ -972,6 +991,7 @@ export type SaveData = {
 	PowersFound?: Powers[];
 	AurasFound?: Auras[];
 	ActiveAuras?: Auras[];
+	AuraCrystalsFound?: number;
 	RoomsVisited?: string[];
 	SwitchesPressed?: string[];
 	playerHalfHearts?: number;
