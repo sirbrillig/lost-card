@@ -31,6 +31,7 @@ import {
 	createVelocityForDirection,
 	isPointInRoom,
 	invertSpriteDirection,
+	isSpriteDirection,
 	hasId,
 	createSpritesFromObjectLayer,
 	loadSavedData,
@@ -1172,6 +1173,7 @@ export class Game extends Scene {
 		}).map((sprite) => {
 			// Make the hitbox of each Transient slightly smaller than its image.
 			sprite.body.setSize(sprite.body.width * 0.75, sprite.body.height * 0.75);
+			this.#setUpOneWayGate(sprite);
 			return sprite;
 		});
 	}
@@ -1912,6 +1914,7 @@ export class Game extends Scene {
 		this.updatePlayer();
 		this.updateRoom();
 		this.updateGatePillars();
+		this.#updateOneWayGates();
 		this.#updateVisibilityMask();
 		this.#updateMovingPlatforms();
 	}
@@ -2029,6 +2032,66 @@ export class Game extends Scene {
 			x: newX,
 			y: newY,
 			duration: config.barrierMovementSpeed,
+		});
+	}
+
+	// A one-way gate is a Transient using an open door tile with a
+	// `oneWayDirection` property. It can be walked through in that direction but
+	// blocks movement back the other way. While the player is on the far side it
+	// shows the closed version of the door (the next frame, like locked room
+	// doors) so it looks like it shut behind them.
+	#setUpOneWayGate(
+		gate: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
+	): void {
+		const direction = gate.data.get(DataKeys.OneWayDirection);
+		if (!isSpriteDirection(direction)) {
+			return;
+		}
+		// Only the face on the far side is solid, so walking into the gate from
+		// the near side passes through it. Once the player is past, they bump
+		// into that face when trying to walk back.
+		gate.body.checkCollision.up = direction === SpriteUp;
+		gate.body.checkCollision.right = direction === SpriteRight;
+		gate.body.checkCollision.down = direction === SpriteDown;
+		gate.body.checkCollision.left = direction === SpriteLeft;
+		// Draw the gate under the player so they appear to walk through it.
+		gate.setDepth(config.playerDepth - 1);
+	}
+
+	#updateOneWayGates(): void {
+		const player = getPlayerOrThrow();
+		this.createdTiles.forEach((gate) => {
+			const direction = gate.data?.get(DataKeys.OneWayDirection);
+			if (!isSpriteDirection(direction) || !gate.visible) {
+				return;
+			}
+			const openFrame: number =
+				gate.data.get(DataKeys.OneWayGateOpenFrame) ??
+				parseInt(gate.frame.name);
+			gate.data.set(DataKeys.OneWayGateOpenFrame, openFrame);
+			if (!LockableDoorSpriteIndices.includes(openFrame)) {
+				return;
+			}
+			const isPast = (() => {
+				switch (direction) {
+					case SpriteRight:
+						return player.body.left >= gate.body.right;
+					case SpriteLeft:
+						return player.body.right <= gate.body.left;
+					case SpriteDown:
+						return player.body.top >= gate.body.bottom;
+					default:
+						return player.body.bottom <= gate.body.top;
+				}
+			})();
+			const wasClosed = parseInt(gate.frame.name) !== openFrame;
+			if (isPast === wasClosed) {
+				return;
+			}
+			gate.setFrame(isPast ? openFrame + 1 : openFrame);
+			if (isPast) {
+				this.cameras.main.shake(100, 0.004);
+			}
 		});
 	}
 

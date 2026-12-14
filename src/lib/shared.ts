@@ -66,6 +66,8 @@ export const DataKeys = {
 	OriginalPosition: "originalPosition",
 	ItemObjectId: "objectId",
 	OpenGate: "openGate",
+	OneWayDirection: "oneWayDirection",
+	OneWayGateOpenFrame: "oneWayGateOpenFrame",
 	PlayerDirection: "PlayerDirection",
 	FacingDirections: "FacingDirections",
 	DefeatedMonsters: "DefeatedBosses",
