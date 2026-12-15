@@ -64,7 +64,7 @@ export const config = {
 	postHitCameraShakeIntensity: 0.01,
 	openingTextDelay: 18000,
 	howToPlayDelay: 4000,
-	maxActiveAuras: 2,
+	maxActiveAuras: 1,
 	playerDoorHitBoxWidth: 2, // when facing up
 	playerDoorHitBoxHeight: 8, // when facing up
 	swordHitBoxWidth: 36,
