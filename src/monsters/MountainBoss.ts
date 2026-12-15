@@ -12,6 +12,7 @@ import {
 	Selector,
 	Once,
 	Parallel,
+	HasClearPath,
 	BackAway,
 	Telegraph,
 	LaserSight,
@@ -191,10 +192,40 @@ export class MountainBoss extends BaseMonster {
 	}
 
 	/**
+	 * Charge at the player if there's room to run. If not (eg: a ledge is in
+	 * the way), leap toward the player first to get onto open ground, then
+	 * charge if there's room from there.
+	 */
+	#createChargeAttack(state: string): Behavior {
+		const chargeIfClear = () =>
+			new Sequence(state, {
+				creators: [
+					() => new HasClearPath(state, { minDistance: 80 }),
+					() => this.#createCharge(state),
+				],
+			});
+		return new Selector(state, {
+			creators: [
+				chargeIfClear,
+				() =>
+					new Sequence(state, {
+						creators: [
+							() => new Leap(state, { shakeOnLand: true, postAttackTime: 400 }),
+							() =>
+								new Selector(state, {
+									creators: [chargeIfClear, () => new Wait(state, 400)],
+								}),
+						],
+					}),
+			],
+		});
+	}
+
+	/**
 	 * Back up, rumble, aim, and charge across the room. If the boss crashes
 	 * into a wall it is stunned and tired, giving the player an opening.
 	 */
-	#createChargeAttack(state: string): Behavior {
+	#createCharge(state: string): Behavior {
 		const chargeColor = 0xff3b1f;
 		let target: { x: number; y: number } | undefined;
 		return new Sequence(state, {

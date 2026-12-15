@@ -27,6 +27,7 @@ import {
 	makeFireExplosion,
 	knockBack,
 	getPositionInFrontOfSprite,
+	isEnemy,
 } from "./shared";
 import { EnemyManager } from "./EnemyManager";
 import { TeleportSystem } from "./TeleportSystem";
@@ -4902,6 +4903,85 @@ export class Check implements Behavior {
 		goToNextState: BehaviorCompleteCallback
 	): void {
 		goToNextState(this.#condition());
+	}
+}
+
+/**
+ * A leaf that succeeds if the sprite could move toward the player for at
+ * least `minDistance` without running into a wall or a hole, and fails
+ * otherwise.
+ *
+ * This checks the whole hitbox at intervals along the path rather than a
+ * single line, so wide sprites don't clip corners.
+ */
+export class HasClearPath implements Behavior {
+	name: string;
+	#minDistance: number = 80;
+	#stepSize: number = 8;
+
+	constructor(
+		name: string,
+		config?: {
+			minDistance?: number;
+		}
+	) {
+		this.name = name;
+		this.#minDistance = config?.minDistance ?? this.#minDistance;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		const player = getPlayerOrThrow();
+		const direction = new Phaser.Math.Vector2(
+			player.body.center.x - sprite.body.center.x,
+			player.body.center.y - sprite.body.center.y
+		).normalize();
+		// Shrink the box slightly so that tiles the sprite is merely touching
+		// (eg: a wall it is standing next to) do not count.
+		const width = sprite.body.width - 4;
+		const height = sprite.body.height - 4;
+		const layers = ["Background", "Stuff"]
+			.map((name) => TilemapLayer.get(name))
+			.filter(
+				(layer): layer is Phaser.Tilemaps.TilemapLayer => layer !== undefined
+			);
+
+		for (
+			let distance = this.#stepSize;
+			distance <= this.#minDistance;
+			distance += this.#stepSize
+		) {
+			const x = sprite.body.center.x + direction.x * distance;
+			const y = sprite.body.center.y + direction.y * distance;
+			const isBlocked = layers.some((layer) =>
+				layer
+					.getTilesWithinWorldXY(x - width / 2, y - height / 2, width, height)
+					.some((tile) => this.#isTileBlocking(sprite, tile))
+			);
+			if (isBlocked) {
+				goToNextState(false);
+				return;
+			}
+		}
+		goToNextState(true);
+	}
+
+	#isTileBlocking(
+		sprite: Phaser.GameObjects.Sprite,
+		tile: Phaser.Tilemaps.Tile
+	): boolean {
+		if (tile.properties?.isHole && !sprite.data.get(DataKeys.Flying)) {
+			return true;
+		}
+		if (!tile.collides) {
+			return false;
+		}
+		return isEnemy(sprite) ? sprite.doesCollideWithTile(tile) : true;
 	}
 }
 
