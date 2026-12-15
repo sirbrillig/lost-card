@@ -568,6 +568,7 @@ export class Leap implements Behavior {
 	#shakeOnLand: boolean = false;
 	#postAttackTime: number = 0;
 	#targetPosition: { x: number; y: number } | undefined = undefined;
+	#inPlace = false;
 	name: string;
 
 	constructor(
@@ -578,9 +579,14 @@ export class Leap implements Behavior {
 			shakeOnLand?: boolean;
 			postAttackTime?: number;
 			targetPosition?: { x: number; y: number };
+			/**
+			 * Jump straight up and land where the leap started.
+			 */
+			inPlace?: boolean;
 		}
 	) {
 		this.name = name;
+		this.#inPlace = options?.inPlace ?? false;
 		this.#jumpTime = options?.jumpTime ?? this.#jumpTime;
 		this.#jumpHeight = options?.jumpHeight ?? this.#jumpHeight;
 		this.#targetPosition = options?.targetPosition;
@@ -597,7 +603,9 @@ export class Leap implements Behavior {
 		}
 
 		const player = getPlayerOrThrow();
-		const target = this.#targetPosition ?? player;
+		const target = this.#inPlace
+			? { x: sprite.body.center.x, y: sprite.body.center.y }
+			: (this.#targetPosition ?? player);
 		const shadow = createShadowSprite({
 			scene: sprite.scene,
 			x: sprite.body.center.x,
@@ -2451,6 +2459,8 @@ export class SummonCircle implements Behavior {
 
 /**
  * Move toward the player (or `targetPosition`) for `postAttackTime`.
+ * `targetPosition` can be a function, which is called when the dash starts
+ * (eg: to aim where an earlier node decided).
  *
  * Normally this stops early if the sprite reaches the target or runs into
  * something; `doNotStop` makes it keep moving in the same direction instead.
@@ -2466,6 +2476,7 @@ export class DashTowardPlayer implements Behavior {
 	#previousDistance: number;
 	#doNotStop: boolean = false;
 	#stopOnWall: boolean = false;
+	#getTargetPosition: () => { x: number; y: number } | undefined;
 	#targetPosition: { x: number; y: number } | undefined = undefined;
 	#dashVelocity: { x: number; y: number } = { x: 0, y: 0 };
 	#overlap: Phaser.Physics.Arcade.Collider | undefined;
@@ -2480,13 +2491,18 @@ export class DashTowardPlayer implements Behavior {
 			postAttackTime?: number;
 			doNotStop?: boolean;
 			stopOnWall?: boolean;
-			targetPosition?: { x: number; y: number };
+			targetPosition?:
+				{ x: number; y: number } | (() => { x: number; y: number } | undefined);
 		}
 	) {
 		this.name = name;
 		this.#speed = options?.speed ?? this.#speed;
 		this.#postAttackTime = options?.postAttackTime ?? this.#postAttackTime;
-		this.#targetPosition = options?.targetPosition;
+		const targetPosition = options?.targetPosition;
+		this.#getTargetPosition =
+			typeof targetPosition === "function"
+				? targetPosition
+				: () => targetPosition;
 		this.#doNotStop = options?.doNotStop ?? false;
 		this.#stopOnWall = options?.stopOnWall ?? false;
 	}
@@ -2499,6 +2515,7 @@ export class DashTowardPlayer implements Behavior {
 			throw new Error("Could not update monster");
 		}
 		const player = getPlayerOrThrow();
+		this.#targetPosition = this.#getTargetPosition();
 		sprite.scene.physics.moveToObject(
 			sprite,
 			this.#targetPosition ?? player,

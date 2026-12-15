@@ -7,11 +7,6 @@ import {
 	ThrowRocks,
 	PowerUp,
 	Leap,
-	Repeat,
-	Sequence,
-	Selector,
-	Once,
-	Parallel,
 	HasClearPath,
 	BackAway,
 	Telegraph,
@@ -19,23 +14,38 @@ import {
 	DashTowardPlayer,
 	ShakeCamera,
 	Tired,
-	Wait,
-	Check,
-	Do,
-	RandomSelector,
 	Burrow,
 	RockBallRing,
 } from "../lib/behaviors";
+import {
+	type Creator,
+	act,
+	check,
+	cycle,
+	loop,
+	once,
+	parallel,
+	random,
+	repeat,
+	run,
+	sel,
+	seq,
+	tree,
+	wait,
+} from "../lib/behaviorTree";
 import { DataKeys, Events } from "../lib/shared";
-import type { Behavior } from "../lib/Behavior";
 import { BaseMonster } from "./BaseMonster";
 import { MountainMonster } from "./MountainMonster";
+
+interface ChargeOptions {
+	enraged?: boolean;
+	quickRecovery?: boolean;
+}
 
 export class MountainBoss extends BaseMonster {
 	hitPoints: number = 85;
 	isBoss = true;
 	enemyManager: EnemyManager;
-	#attackCount: number = 0;
 	#isEnraged = false;
 	#minions = new Set<BaseMonster>();
 	#enragedTint = 0xffa08c;
@@ -110,40 +120,23 @@ export class MountainBoss extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		return new Sequence(state, {
-			loopIf: () => true,
-			creators: [
-				() =>
-					new Once(state, {
-						key: "intro",
-						creator: () =>
-							new Sequence(state, {
-								creators: [
-									() => new WaitForActive(state, { invulnerable: true }),
-									() => new Roar(state),
-								],
-							}),
-					}),
-				() =>
-					new Selector(state, {
-						creators: [
-							() =>
-								new Sequence(state, {
-									creators: [
-										() => new Check(state, () => this.getHealthRatio() <= 0.5),
-										() =>
-											new Once(state, {
-												key: "enrage",
-												creator: () => this.#createEnrage(state),
-											}),
-										() => this.#createPhaseTwoCycle(state),
-									],
-								}),
-							() => this.#createPhaseOneCycle(state),
-						],
-					}),
-			],
-		});
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
+				),
+				sel(
+					seq(
+						check(() => this.getHealthRatio() <= 0.5),
+						once("enrage", this.#createEnrage()),
+						this.#createPhaseTwoCycle()
+					),
+					this.#createPhaseOneCycle()
+				)
+			)
+		);
 	}
 
 	#createMinion(): BaseMonster {
@@ -162,75 +155,58 @@ export class MountainBoss extends BaseMonster {
 		return enemy;
 	}
 
-	#createPhaseOneCycle(state: string): Behavior {
-		return new Sequence(state, {
-			creators: [
-				() =>
-					new SpawnEnemies(state, {
-						enemiesToSpawn: 2,
-						maxSpawnedEnemies: 3,
-						createMonster: () => this.#createMinion(),
-					}),
-				() => new LeftRightMarch(state, { speed: 80 }),
-				() => this.#createNextAttack(state),
-			],
-		});
+	#createPhaseOneCycle(): Creator {
+		return seq(
+			act(SpawnEnemies, {
+				enemiesToSpawn: 2,
+				maxSpawnedEnemies: 3,
+				createMonster: () => this.#createMinion(),
+			}),
+			act(LeftRightMarch, { speed: 80 }),
+			this.#createPhaseOneAttacks()
+		);
 	}
 
 	/**
 	 * At half health the boss clears the minions, roars, turns red, and brings
 	 * down the ceiling. From then on it hits harder.
 	 */
-	#createEnrage(state: string): Behavior {
-		return new Sequence(state, {
-			creators: [
-				() =>
-					new Do(state, () => {
-						this.#minions.forEach((minion) =>
-							minion.emit(Events.MonsterKillRequest)
-						);
-						this.#isEnraged = true;
-						this.primaryColor = 0xd9532b;
-						this.setTint(this.#enragedTint);
-						this.data.set(DataKeys.EnemyTouchDamage, 2);
-					}),
-				() => new Roar(state),
-				() =>
-					new ThrowRocks(state, {
-						speed: 400,
-						rockCount: 5,
-						delayBeforeEnd: 400,
-						delayBetweenRocks: 200,
-					}),
-			],
-		});
+	#createEnrage(): Creator {
+		return seq(
+			run(() => {
+				this.#minions.forEach((minion) =>
+					minion.emit(Events.MonsterKillRequest)
+				);
+				this.#isEnraged = true;
+				this.primaryColor = 0xd9532b;
+				this.setTint(this.#enragedTint);
+				this.data.set(DataKeys.EnemyTouchDamage, 2);
+			}),
+			act(Roar),
+			act(ThrowRocks, {
+				speed: 400,
+				rockCount: 5,
+				delayBeforeEnd: 400,
+				delayBetweenRocks: 200,
+			})
+		);
 	}
 
 	/**
 	 * Phase two is a duel: no minions, a faster march, and attacks picked at
 	 * random (never opening with the same one twice in a row).
 	 */
-	#createPhaseTwoCycle(state: string): Behavior {
-		return new Sequence(state, {
-			creators: [
-				() =>
-					new LeftRightMarch(state, {
-						speed: 110,
-						minWalkTime: 400,
-						maxWalkTime: 1200,
-					}),
-				() =>
-					new RandomSelector(state, {
-						avoidRepeatKey: "phase-two-attack",
-						choices: [
-							{ creator: () => this.#createShockwaveLeaps(state) },
-							{ creator: () => this.#createDoubleCharge(state) },
-							{ creator: () => this.#createBurrowAttack(state) },
-							{ creator: () => this.#createRockRainLeap(state) },
-						],
-					}),
-			],
-		});
+	#createPhaseTwoCycle(): Creator {
+		return seq(
+			act(LeftRightMarch, { speed: 110, minWalkTime: 400, maxWalkTime: 1200 }),
+			random(
+				{ avoidRepeatKey: "phase-two-attack" },
+				this.#createShockwaveLeaps(),
+				this.#createDoubleCharge(),
+				this.#createBurrowAttack(),
+				this.#createRockRainLeap()
+			)
+		);
 	}
 
 	updateAfterBehavior(): void {
@@ -243,153 +219,105 @@ export class MountainBoss extends BaseMonster {
 	/**
 	 * Attacks happen in a fixed order so the player can learn them.
 	 */
-	#createNextAttack(state: string): Behavior {
-		const attacks = [
-			() => this.#createRockAttack(state),
-			() => this.#createLeapAttack(state),
-			() => this.#createChargeAttack(state),
-		];
-		const attack = attacks[this.#attackCount % attacks.length];
-		this.#attackCount++;
-		return attack();
+	#createPhaseOneAttacks(): Creator {
+		return cycle(
+			this.#createRockAttack(),
+			this.#createLeapAttack(),
+			this.#createChargeAttack()
+		);
 	}
 
 	/**
 	 * Two leaps at the player, each sending out a ring of rocks on landing. The
 	 * second ring is rotated to cover the gaps in the first.
 	 */
-	#createShockwaveLeaps(state: string): Behavior {
+	#createShockwaveLeaps(): Creator {
 		const ringSize = 8;
-		const createLeap = (angleOffset: number) =>
-			new Sequence(state, {
-				creators: [
-					() =>
-						new Telegraph(state, {
-							duration: 400,
-							squash: 0.15,
-							flashColor: 0xffffff,
-						}),
-					() => new Leap(state, { shakeOnLand: true }),
-					() =>
-						new RockBallRing(state, {
-							count: ringSize,
-							speed: 90,
-							angleOffset,
-							postAttackTime: 300,
-						}),
-				],
-			});
-		return new Sequence(state, {
-			creators: [() => createLeap(0), () => createLeap(180 / ringSize)],
-		});
+		const leap = (angleOffset: number) =>
+			seq(
+				act(Telegraph, { duration: 400, squash: 0.15, flashColor: 0xffffff }),
+				act(Leap, { shakeOnLand: true }),
+				act(RockBallRing, {
+					count: ringSize,
+					speed: 90,
+					angleOffset,
+					postAttackTime: 300,
+				})
+			);
+		return seq(leap(0), leap(180 / ringSize));
 	}
 
 	/**
 	 * Two charges back to back. The first crash only staggers the boss; the
 	 * second leaves it tired.
 	 */
-	#createDoubleCharge(state: string): Behavior {
-		return new Sequence(state, {
-			creators: [
-				() => this.#createChargeAttack(state, { quickRecovery: true }),
-				() => this.#createChargeAttack(state),
-			],
-		});
+	#createDoubleCharge(): Creator {
+		return seq(
+			this.#createChargeAttack({ enraged: true, quickRecovery: true }),
+			this.#createChargeAttack({ enraged: true })
+		);
 	}
 
 	/**
 	 * Burrow underground toward the player and erupt with a ring of rocks. The
 	 * dust trail and rumbling show where it will come up.
 	 */
-	#createBurrowAttack(state: string): Behavior {
-		return new Sequence(state, {
-			creators: [
-				() =>
-					new Telegraph(state, {
-						duration: 500,
-						shake: 1,
-						flashColor: 0x8b5a2b,
-						dust: true,
-					}),
-				() =>
-					new Burrow(state, {
-						travelTime: 900,
-						postAttackTime: 700,
-						rumble: true,
-					}),
-				() => new ShakeCamera(state, { duration: 400 }),
-				() => new RockBallRing(state, { count: 10, speed: 80 }),
-				() => new Tired(state, { duration: 1000 }),
-			],
-		});
+	#createBurrowAttack(): Creator {
+		return seq(
+			act(Telegraph, {
+				duration: 500,
+				shake: 1,
+				flashColor: 0x8b5a2b,
+				dust: true,
+			}),
+			act(Burrow, { travelTime: 900, postAttackTime: 700, rumble: true }),
+			act(ShakeCamera, { duration: 400 }),
+			act(RockBallRing, { count: 10, speed: 80 }),
+			act(Tired, { duration: 1000 })
+		);
 	}
 
 	/**
 	 * Rocks fall on the player while the boss winds up and leaps at them.
 	 */
-	#createRockRainLeap(state: string): Behavior {
-		return new Parallel(state, {
-			creators: [
-				() =>
-					new ThrowRocks(state, {
-						speed: 400,
-						rockCount: 4,
-						delayBeforeEnd: 200,
-						delayBetweenRocks: 350,
-						animate: false,
-					}),
-				() =>
-					new Sequence(state, {
-						creators: [
-							() => new Wait(state, 500),
-							() =>
-								new Telegraph(state, {
-									duration: 400,
-									squash: 0.15,
-									flashColor: 0xffffff,
-								}),
-							() => new Leap(state, { shakeOnLand: true, postAttackTime: 300 }),
-						],
-					}),
-			],
-		});
+	#createRockRainLeap(): Creator {
+		return parallel(
+			act(ThrowRocks, {
+				speed: 400,
+				rockCount: 4,
+				delayBeforeEnd: 200,
+				delayBetweenRocks: 350,
+				animate: false,
+			}),
+			seq(
+				wait(500),
+				act(Telegraph, { duration: 400, squash: 0.15, flashColor: 0xffffff }),
+				act(Leap, { shakeOnLand: true, postAttackTime: 300 })
+			)
+		);
 	}
 
-	#createRockAttack(state: string): Behavior {
-		return new Sequence(state, {
-			creators: [
-				() => new PowerUp(state, { scale: 3, chargeTime: 800 }),
-				() =>
-					new Leap(state, {
-						jumpTime: 800,
-						jumpHeight: 40,
-						shakeOnLand: true,
-						postAttackTime: 800,
-						targetPosition: this.body?.center
-							? { x: this.body.center.x, y: this.body.center.y }
-							: { x: 0, y: 0 },
-					}),
-				() =>
-					new ThrowRocks(state, {
-						speed: 500,
-						rockCount: 4,
-						delayBeforeEnd: 1200,
-						delayBetweenRocks: 600,
-					}),
-			],
-		});
+	#createRockAttack(): Creator {
+		return seq(
+			act(PowerUp, { scale: 3, chargeTime: 800 }),
+			act(Leap, {
+				jumpTime: 800,
+				jumpHeight: 40,
+				shakeOnLand: true,
+				postAttackTime: 800,
+				inPlace: true,
+			}),
+			act(ThrowRocks, {
+				speed: 500,
+				rockCount: 4,
+				delayBeforeEnd: 1200,
+				delayBetweenRocks: 600,
+			})
+		);
 	}
 
-	#createLeapAttack(state: string): Behavior {
-		return new Repeat(state, {
-			count: 3,
-			createBehavior: () => {
-				return new Leap(state, {
-					shakeOnLand: true,
-					postAttackTime: 700,
-				});
-			},
-		});
+	#createLeapAttack(): Creator {
+		return repeat(3, act(Leap, { shakeOnLand: true, postAttackTime: 700 }));
 	}
 
 	/**
@@ -397,113 +325,81 @@ export class MountainBoss extends BaseMonster {
 	 * the way), leap toward the player first to get onto open ground, then
 	 * charge if there's room from there.
 	 */
-	#createChargeAttack(
-		state: string,
-		options?: { quickRecovery?: boolean }
-	): Behavior {
-		const chargeIfClear = () =>
-			new Sequence(state, {
-				creators: [
-					() => new HasClearPath(state, { minDistance: 80 }),
-					() => this.#createCharge(state, options),
-				],
-			});
-		return new Selector(state, {
-			creators: [
-				chargeIfClear,
-				() =>
-					new Sequence(state, {
-						creators: [
-							() => new Leap(state, { shakeOnLand: true, postAttackTime: 400 }),
-							() =>
-								new Selector(state, {
-									creators: [chargeIfClear, () => new Wait(state, 400)],
-								}),
-						],
-					}),
-			],
-		});
+	#createChargeAttack(options?: ChargeOptions): Creator {
+		const chargeIfClear = seq(
+			act(HasClearPath, { minDistance: 80 }),
+			this.#createCharge(options)
+		);
+		return sel(
+			chargeIfClear,
+			seq(
+				act(Leap, { shakeOnLand: true, postAttackTime: 400 }),
+				sel(chargeIfClear, wait(400))
+			)
+		);
 	}
 
 	/**
 	 * Back up, rumble, aim, and charge across the room. If the boss crashes
 	 * into a wall it is stunned and tired, giving the player an opening (or,
-	 * with `quickRecovery`, only briefly staggered).
+	 * with `quickRecovery`, only briefly staggered). Enraged charges are
+	 * faster and have a shorter wind-up.
 	 */
-	#createCharge(
-		state: string,
-		options?: { quickRecovery?: boolean }
-	): Behavior {
+	#createCharge(options?: ChargeOptions): Creator {
 		const chargeColor = 0xff3b1f;
 		let target: { x: number; y: number } | undefined;
-		return new Sequence(state, {
-			creators: [
-				() => new BackAway(state, { speed: 30, duration: 400 }),
-				() =>
-					new Telegraph(state, {
-						duration: this.#isEnraged ? 500 : 700,
-						shake: 1,
-						flashColor: chargeColor,
-						dust: true,
+		return seq(
+			act(BackAway, { speed: 30, duration: 400 }),
+			act(Telegraph, {
+				duration: options?.enraged ? 500 : 700,
+				shake: 1,
+				flashColor: chargeColor,
+				dust: true,
+			}),
+			act(LaserSight, {
+				isHidden: false,
+				fromCenter: true,
+				minLength: 300,
+				color: chargeColor,
+				postAttackTime: 750,
+				onTarget: (aimedAt) => {
+					target = aimedAt;
+				},
+			}),
+			sel(
+				// Crashed into a wall.
+				seq(
+					act(DashTowardPlayer, {
+						speed: options?.enraged ? 250 : 220,
+						postAttackTime: 2000,
+						doNotStop: true,
+						stopOnWall: true,
+						// Charge where the laser aimed.
+						targetPosition: () => target,
 					}),
-				() =>
-					new LaserSight(state, {
-						isHidden: false,
-						fromCenter: true,
-						minLength: 300,
-						color: chargeColor,
-						postAttackTime: 750,
-						onTarget: (aimedAt) => {
-							target = aimedAt;
-						},
-					}),
-				() =>
-					new Selector(state, {
-						creators: [
-							// Crashed into a wall.
-							() =>
-								new Sequence(state, {
-									creators: [
-										() =>
-											new DashTowardPlayer(state, {
-												speed: this.#isEnraged ? 250 : 220,
-												postAttackTime: 2000,
-												doNotStop: true,
-												stopOnWall: true,
-												targetPosition: target,
-											}),
-										() => new ShakeCamera(state, { duration: 500 }),
-										() =>
-											options?.quickRecovery
-												? new Wait(state, 300)
-												: this.#createCrashRecovery(state),
-									],
-								}),
-							// Never hit a wall.
-							() => new Wait(state, 600),
-						],
-					}),
-			],
-		});
+					act(ShakeCamera, { duration: 500 }),
+					options?.quickRecovery ? wait(300) : this.#createCrashRecovery()
+				),
+				// Never hit a wall.
+				wait(600)
+			)
+		);
 	}
 
 	/**
 	 * Tired after crashing, while the crash shakes rocks loose from the ceiling.
 	 */
-	#createCrashRecovery(state: string): Behavior {
-		return new Parallel(state, {
-			creators: [
-				() => new Tired(state, { duration: 1300 }),
-				() =>
-					new ThrowRocks(state, {
-						speed: 400,
-						rockCount: 2,
-						delayBeforeEnd: 200,
-						delayBetweenRocks: 300,
-						animate: false,
-					}),
-			],
-		});
+	#createCrashRecovery(): Creator {
+		return parallel(
+			act(Tired, { duration: 1300 }),
+			act(ThrowRocks, {
+				speed: 400,
+				rockCount: 2,
+				delayBeforeEnd: 200,
+				delayBetweenRocks: 300,
+				animate: false,
+			})
+		);
 	}
 
 	playHitSound() {

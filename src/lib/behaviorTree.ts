@@ -1,0 +1,165 @@
+import type { Behavior } from "./Behavior";
+import {
+	Check,
+	Do,
+	Inverter,
+	Once,
+	Parallel,
+	RandomSelector,
+	Repeat,
+	Selector,
+	Sequence,
+	Wait,
+} from "./behaviors";
+
+/**
+ * Helpers for building behavior trees without the boilerplate.
+ *
+ * Every helper returns a `Creator` (a function that makes a fresh node)
+ * rather than a node, so a tree is built once and still produces new nodes
+ * every time a branch runs.
+ *
+ * Because the tree is built once, it should be treated as fixed data: the
+ * options passed to `act()` never change. Anything that changes during a
+ * fight should be read by a node while it runs instead, eg: `check()` for a
+ * condition, `cycle()` to take turns, or an option that accepts a function.
+ * If two phases need different options, build a branch for each.
+ *
+ * ```ts
+ * constructNewBehaviorFor(state: string) {
+ * 	return tree(state, loop(act(Roar), wait(500)));
+ * }
+ * ```
+ */
+
+export type Creator = () => Behavior;
+
+type NodeClass = new (name: string, ...args: any[]) => Behavior;
+type NodeArgs<C> = C extends new (name: string, ...args: infer A) => Behavior
+	? A
+	: never;
+
+/**
+ * Every node needs a name but only the root's matters (BaseMonster compares
+ * it to the current state) so `tree()` renames the root.
+ */
+const nodeName = "tree";
+
+/**
+ * Create the root node of a tree for `BaseMonster.constructNewBehaviorFor()`.
+ */
+export function tree(state: string, root: Creator): Behavior {
+	const behavior = root();
+	behavior.name = state;
+	return behavior;
+}
+
+/**
+ * Any behavior node, eg: `act(Leap, { shakeOnLand: true })`.
+ */
+export function act<C extends NodeClass>(
+	nodeClass: C,
+	...args: NodeArgs<C>
+): Creator {
+	return () => new nodeClass(nodeName, ...args);
+}
+
+/**
+ * Run children in order until one fails.
+ */
+export function seq(...creators: Creator[]): Creator {
+	return () => new Sequence(nodeName, { creators });
+}
+
+/**
+ * Run the children in order forever.
+ */
+export function loop(...creators: Creator[]): Creator {
+	return () => new Sequence(nodeName, { creators, loopIf: () => true });
+}
+
+/**
+ * Run children in order until one succeeds.
+ */
+export function sel(...creators: Creator[]): Creator {
+	return () => new Selector(nodeName, { creators });
+}
+
+/**
+ * Run all children at once; succeeds when all of them have succeeded.
+ */
+export function parallel(...creators: Creator[]): Creator {
+	return () => new Parallel(nodeName, { creators });
+}
+
+/**
+ * Run one child each time, taking turns in order.
+ */
+export function cycle(...creators: Creator[]): Creator {
+	let next = 0;
+	return () => {
+		const creator = creators[next % creators.length];
+		next++;
+		return creator();
+	};
+}
+
+/**
+ * Run children in a random (optionally weighted) order until one succeeds.
+ * With `avoidRepeatKey`, the same child will not be tried first twice in a
+ * row.
+ */
+export function random(
+	options: { avoidRepeatKey?: string },
+	...choices: Array<Creator | { weight: number; creator: Creator }>
+): Creator {
+	return () =>
+		new RandomSelector(nodeName, {
+			avoidRepeatKey: options.avoidRepeatKey,
+			choices: choices.map((choice) =>
+				typeof choice === "function" ? { creator: choice } : choice
+			),
+		});
+}
+
+/**
+ * Run the child only the first time this node is reached.
+ */
+export function once(key: string, creator: Creator): Creator {
+	return () => new Once(nodeName, { key, creator });
+}
+
+/**
+ * Run the child `count` times, stopping if it fails.
+ */
+export function repeat(count: number, creator: Creator): Creator {
+	return () => new Repeat(nodeName, { count, createBehavior: creator });
+}
+
+/**
+ * Invert the result of the child.
+ */
+export function not(creator: Creator): Creator {
+	return () => new Inverter(nodeName, creator);
+}
+
+/**
+ * Succeed if the condition is true, otherwise fail.
+ */
+export function check(condition: () => boolean): Creator {
+	return () => new Check(nodeName, condition);
+}
+
+/**
+ * Run a function and succeed.
+ */
+export function run(action: () => void): Creator {
+	return () => new Do(nodeName, action);
+}
+
+/**
+ * Do nothing for `ms` milliseconds.
+ */
+export function wait(ms: number): Creator {
+	return () => new Wait(nodeName, ms);
+}
