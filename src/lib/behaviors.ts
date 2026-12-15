@@ -49,6 +49,9 @@ export class WaitForActive implements Behavior {
 	#waitAnimationKey: string | undefined = undefined;
 	#maxWaitTime: number | undefined;
 	#hasEnded: boolean = false;
+	#invulnerable: boolean = false;
+	#isHoldingHittable = false;
+	#wasHittable: boolean = true;
 	name: string;
 
 	constructor(
@@ -57,9 +60,12 @@ export class WaitForActive implements Behavior {
 			distance?: number;
 			maxWaitTime?: number | undefined;
 			waitAnimationKey?: string | undefined;
+			// The sprite cannot be hit until it becomes active.
+			invulnerable?: boolean;
 		}
 	) {
 		this.name = name;
+		this.#invulnerable = config?.invulnerable ?? this.#invulnerable;
 		if (config?.distance) {
 			this.#distanceToActivate = config.distance;
 		}
@@ -79,6 +85,11 @@ export class WaitForActive implements Behavior {
 			throw new Error("Could not update monster");
 		}
 		sprite.body.stop();
+		if (this.#invulnerable) {
+			this.#wasHittable = sprite.data.get(DataKeys.Hittable);
+			this.#isHoldingHittable = true;
+			sprite.data.set(DataKeys.Hittable, false);
+		}
 
 		if (this.#waitAnimationKey) {
 			sprite.anims.play(this.#waitAnimationKey, true);
@@ -95,10 +106,23 @@ export class WaitForActive implements Behavior {
 						return;
 					}
 					this.#hasEnded = true;
+					this.#restoreHittable(sprite);
 					goToNextState();
 				},
 			});
 		}
+	}
+
+	cleanUp(sprite: Phaser.GameObjects.Sprite): void {
+		this.#restoreHittable(sprite);
+	}
+
+	#restoreHittable(sprite: Phaser.GameObjects.Sprite): void {
+		if (!this.#isHoldingHittable) {
+			return;
+		}
+		this.#isHoldingHittable = false;
+		sprite?.data?.set(DataKeys.Hittable, this.#wasHittable);
 	}
 
 	update(
@@ -118,6 +142,7 @@ export class WaitForActive implements Behavior {
 		);
 		if (distance < this.#distanceToActivate) {
 			this.#hasEnded = true;
+			this.#restoreHittable(sprite);
 			goToNextState();
 		}
 	}
@@ -1526,6 +1551,94 @@ export class Tired implements Behavior {
 	}
 }
 
+/**
+ * Step away from the player for a moment, eg: to wind up before a charge.
+ */
+export class BackAway implements Behavior {
+	name: string;
+	#speed: number = 30;
+	#duration: number = 400;
+	#timer: Phaser.Time.TimerEvent | undefined;
+	#sprite: Phaser.GameObjects.Sprite | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			speed?: number;
+			duration?: number;
+		}
+	) {
+		this.name = name;
+		this.#speed = config?.speed ?? this.#speed;
+		this.#duration = config?.duration ?? this.#duration;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		this.#sprite = sprite;
+		const player = getPlayerOrThrow();
+		const awayFromPlayer = new Phaser.Math.Vector2(
+			sprite.body.center.x - player.body.center.x,
+			sprite.body.center.y - player.body.center.y
+		)
+			.normalize()
+			.scale(this.#speed);
+		sprite.body.setVelocity(awayFromPlayer.x, awayFromPlayer.y);
+
+		this.#timer = sprite.scene.time.addEvent({
+			delay: this.#duration,
+			callback: () => {
+				this.#timer = undefined;
+				sprite?.body?.stop();
+				goToNextState();
+			},
+		});
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+		if (this.#sprite?.body && isDynamicSprite(this.#sprite)) {
+			this.#sprite.body.stop();
+		}
+	}
+}
+
+/**
+ * Shake the camera (and vibrate the gamepad) and succeed immediately.
+ */
+export class ShakeCamera implements Behavior {
+	name: string;
+	#duration: number = 500;
+	#intensity: number = 0.02;
+
+	constructor(
+		name: string,
+		config?: {
+			duration?: number;
+			intensity?: number;
+		}
+	) {
+		this.name = name;
+		this.#duration = config?.duration ?? this.#duration;
+		this.#intensity = config?.intensity ?? this.#intensity;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		sprite.scene.cameras.main.shake(this.#duration, this.#intensity);
+		vibrate(sprite.scene, 2, this.#duration);
+		goToNextState();
+	}
+}
+
 function stopAndDestroyEmitter(
 	emitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined
 ): void {
@@ -2291,12 +2404,28 @@ export class SummonCircle implements Behavior {
 	}
 }
 
+/**
+ * Move toward the player (or `targetPosition`) for `postAttackTime`.
+ *
+ * Normally this stops early if the sprite reaches the target or runs into
+ * something; `doNotStop` makes it keep moving in the same direction instead.
+ *
+ * With `stopOnWall`, the dash ends as soon as the sprite runs into a wall in
+ * the direction it is moving and reports success. If it never hits a wall
+ * before `postAttackTime` it reports failure. This lets a tree react to the
+ * sprite crashing.
+ */
 export class DashTowardPlayer implements Behavior {
 	#speed = 90;
 	#postAttackTime = 900;
 	#previousDistance: number;
 	#doNotStop: boolean = false;
+	#stopOnWall: boolean = false;
 	#targetPosition: { x: number; y: number } | undefined = undefined;
+	#dashVelocity: { x: number; y: number } = { x: 0, y: 0 };
+	#overlap: Phaser.Physics.Arcade.Collider | undefined;
+	#timer: Phaser.Time.TimerEvent | undefined;
+	#isFinished = false;
 	name: string;
 
 	constructor(
@@ -2305,6 +2434,7 @@ export class DashTowardPlayer implements Behavior {
 			speed?: number;
 			postAttackTime?: number;
 			doNotStop?: boolean;
+			stopOnWall?: boolean;
 			targetPosition?: { x: number; y: number };
 		}
 	) {
@@ -2313,6 +2443,7 @@ export class DashTowardPlayer implements Behavior {
 		this.#postAttackTime = options?.postAttackTime ?? this.#postAttackTime;
 		this.#targetPosition = options?.targetPosition;
 		this.#doNotStop = options?.doNotStop ?? false;
+		this.#stopOnWall = options?.stopOnWall ?? false;
 	}
 
 	init(
@@ -2328,27 +2459,49 @@ export class DashTowardPlayer implements Behavior {
 			this.#targetPosition ?? player,
 			this.#speed
 		);
+		// Remember the direction we started moving because running into a wall
+		// will change the velocity.
+		this.#dashVelocity = {
+			x: sprite.body.velocity.x,
+			y: sprite.body.velocity.y,
+		};
 
 		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
-		sprite.scene.physics.add.overlap(playerDamageHitbox, sprite, () => {
-			MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
-		});
+		this.#overlap = sprite.scene.physics.add.overlap(
+			playerDamageHitbox,
+			sprite,
+			() => {
+				MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
+			}
+		);
 
-		sprite.scene.time.addEvent({
+		this.#timer = sprite.scene.time.addEvent({
 			delay: this.#postAttackTime,
 			callback: () => {
-				sprite.body.stop();
-				goToNextState();
+				this.#timer = undefined;
+				this.#finish(sprite, goToNextState, !this.#stopOnWall);
 			},
 		});
 	}
 
-	update(sprite: Phaser.GameObjects.Sprite, _: BehaviorCompleteCallback): void {
+	update(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
 		const player = getPlayerOrThrow();
 		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
 		if (!isDynamicSprite(sprite) || !player.body) {
 			throw new Error("Could not update monster");
 		}
+		if (this.#isFinished) {
+			return;
+		}
+
+		if (this.#stopOnWall && this.#isBlockedInDashDirection(sprite)) {
+			this.#finish(sprite, goToNextState, true);
+			return;
+		}
+
 		const distance = Phaser.Math.Distance.BetweenPoints(
 			sprite.body.center,
 			this.#targetPosition ?? playerDamageHitbox.body.center
@@ -2373,6 +2526,42 @@ export class DashTowardPlayer implements Behavior {
 		}
 
 		this.#previousDistance = distance;
+	}
+
+	#isBlockedInDashDirection(
+		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
+	): boolean {
+		const blocked = sprite.body.blocked;
+		const velocity = this.#dashVelocity;
+		return (
+			(velocity.x < 0 && blocked.left) ||
+			(velocity.x > 0 && blocked.right) ||
+			(velocity.y < 0 && blocked.up) ||
+			(velocity.y > 0 && blocked.down)
+		);
+	}
+
+	#finish(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback,
+		success: boolean
+	): void {
+		if (this.#isFinished) {
+			return;
+		}
+		this.#isFinished = true;
+		if (isDynamicSprite(sprite)) {
+			sprite.body.stop();
+		}
+		goToNextState(success);
+	}
+
+	cleanUp(): void {
+		this.#isFinished = true;
+		this.#timer?.remove();
+		this.#timer = undefined;
+		this.#overlap?.destroy();
+		this.#overlap = undefined;
 	}
 }
 
@@ -2579,9 +2768,13 @@ export class LaserSight implements Behavior {
 	#speed = 50;
 	#postAttackTime = 1000;
 	#maxLength = 500;
+	#minLength = 1;
 	#color = 0xff0000;
 	#isHidden = true;
+	#fromCenter = false;
 	#onTarget: undefined | ((target: { x: number; y: number }) => void);
+	#effect: Phaser.GameObjects.Line | undefined;
+	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
 
 	constructor(
@@ -2592,6 +2785,11 @@ export class LaserSight implements Behavior {
 			color?: number;
 			isHidden?: boolean;
 			maxLength?: number;
+			// Extend the line past the player to at least this length.
+			minLength?: number;
+			// Aim from the center of the sprite to the center of the player rather
+			// than from corner to corner. Better for large sprites.
+			fromCenter?: boolean;
 			onTarget: undefined | ((target: { x: number; y: number }) => void);
 		}
 	) {
@@ -2601,6 +2799,8 @@ export class LaserSight implements Behavior {
 		this.#color = options?.color ?? this.#color;
 		this.#isHidden = options?.isHidden ?? this.#isHidden;
 		this.#maxLength = options?.maxLength ?? this.#maxLength;
+		this.#minLength = options?.minLength ?? this.#minLength;
+		this.#fromCenter = options?.fromCenter ?? this.#fromCenter;
 		this.#onTarget = options?.onTarget;
 	}
 
@@ -2615,40 +2815,50 @@ export class LaserSight implements Behavior {
 		if (!player.body) {
 			throw new Error("Could not update monster");
 		}
-		let effect: Phaser.GameObjects.Line | undefined;
-		const originalTarget = {
-			x: player.body.x,
-			y: player.body.y,
-		};
+		const start = this.#fromCenter
+			? { x: sprite.body.center.x, y: sprite.body.center.y }
+			: { x: sprite.body.x, y: sprite.body.y };
+		const originalTarget = this.#fromCenter
+			? { x: player.body.center.x, y: player.body.center.y }
+			: { x: player.body.x, y: player.body.y };
 		const target = getLimitedEndPoint({
-			startX: sprite.body.x,
-			startY: sprite.body.y,
+			startX: start.x,
+			startY: start.y,
 			endX: originalTarget.x,
 			endY: originalTarget.y,
 			maxLength: this.#maxLength,
-			minLength: 1,
+			minLength: this.#minLength,
 		});
 		if (!this.#isHidden) {
-			effect = sprite.scene.add.line(
+			this.#effect = sprite.scene.add.line(
 				0,
 				0,
-				sprite.body.x,
-				sprite.body.y,
+				start.x,
+				start.y,
 				target.x,
 				target.y,
 				this.#color
 			);
-			effect.setOrigin(0);
-			effect.setLineWidth(2);
+			this.#effect.setOrigin(0);
+			this.#effect.setLineWidth(2);
 		}
-		sprite.scene.time.addEvent({
+		this.#timer = sprite.scene.time.addEvent({
 			delay: this.#postAttackTime,
 			callback: () => {
-				effect?.destroy();
+				this.#timer = undefined;
+				this.#effect?.destroy();
+				this.#effect = undefined;
 				goToNextState();
 			},
 		});
 		this.#onTarget?.(target);
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+		this.#effect?.destroy();
+		this.#effect = undefined;
 	}
 }
 
@@ -4070,6 +4280,7 @@ export class ThrowRocks implements Behavior {
 	#delayBetweenRocks = 600;
 	#isEnding = false;
 	#rockCount = 3;
+	#animate = true;
 	#sprite: Phaser.GameObjects.Sprite;
 	#rocksCreated: Phaser.GameObjects.Sprite[] = [];
 	#enemyManager: EnemyManager;
@@ -4082,9 +4293,12 @@ export class ThrowRocks implements Behavior {
 			rockCount: number;
 			delayBeforeEnd: number;
 			delayBetweenRocks: number;
+			// Play the sprite's "throwrock" animation for each rock.
+			animate?: boolean;
 		}
 	) {
 		this.name = name;
+		this.#animate = config.animate ?? this.#animate;
 		this.#speed = config.speed;
 		this.#rockCount = config.rockCount;
 		this.#delayBeforeEnd = config.delayBeforeEnd;
@@ -4108,7 +4322,9 @@ export class ThrowRocks implements Behavior {
 
 	createRock() {
 		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
-		this.#sprite.anims.play("throwrock");
+		if (this.#animate) {
+			this.#sprite.anims.play("throwrock");
+		}
 		const rock = this.#sprite.scene.add.sprite(
 			playerDamageHitbox.body.center.x,
 			playerDamageHitbox.body.center.y,
@@ -4876,5 +5092,93 @@ export class RandomSelector implements Behavior {
 	cleanUp(): void {
 		this.#selector?.cleanUp();
 		this.#selector = undefined;
+	}
+}
+
+/**
+ * Runs all of its children at the same time. It finishes when every child has
+ * finished, and succeeds only if every child succeeded.
+ *
+ * Be careful combining children that both move or animate the sprite.
+ */
+export class Parallel implements Behavior {
+	name: string;
+	#creators: Array<() => Behavior>;
+	#behaviors: Array<Behavior | undefined> = [];
+	#remaining: number = 0;
+	#allSucceeded = true;
+	#isFinished = false;
+	#goToNextState: BehaviorCompleteCallback;
+	#sprite: Phaser.GameObjects.Sprite;
+	#enemyManager: EnemyManager;
+
+	constructor(
+		name: string,
+		config: {
+			creators: Array<() => Behavior>;
+		}
+	) {
+		this.name = name;
+		this.#creators = config.creators;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback,
+		enemyManager: EnemyManager
+	): void {
+		this.#sprite = sprite;
+		this.#enemyManager = enemyManager;
+		this.#goToNextState = goToNextState;
+		this.#behaviors = this.#creators.map((creator) => creator());
+		this.#remaining = this.#behaviors.length;
+		if (this.#remaining === 0) {
+			this.#isFinished = true;
+			goToNextState(true);
+			return;
+		}
+		// Copy the list since children that finish immediately are removed.
+		[...this.#behaviors].forEach((behavior, index) => {
+			behavior?.init(
+				this.#sprite,
+				this.#childFinished.bind(this, index),
+				this.#enemyManager
+			);
+		});
+	}
+
+	#childFinished(index: number, success: boolean = true): void {
+		const behavior = this.#behaviors[index];
+		if (!behavior || this.#isFinished) {
+			return;
+		}
+		behavior.cleanUp?.(this.#sprite, this.#enemyManager);
+		this.#behaviors[index] = undefined;
+		this.#remaining -= 1;
+		if (!success) {
+			this.#allSucceeded = false;
+		}
+		if (this.#remaining === 0) {
+			this.#isFinished = true;
+			this.#goToNextState(this.#allSucceeded);
+		}
+	}
+
+	update(): void {
+		this.#behaviors.forEach((behavior, index) => {
+			behavior?.update?.(
+				this.#sprite,
+				this.#childFinished.bind(this, index),
+				this.#enemyManager
+			);
+		});
+	}
+
+	cleanUp(): void {
+		this.#behaviors.forEach((behavior) =>
+			behavior?.cleanUp?.(this.#sprite, this.#enemyManager)
+		);
+		this.#behaviors = [];
+		this.#isFinished = true;
 	}
 }

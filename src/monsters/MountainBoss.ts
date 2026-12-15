@@ -8,9 +8,19 @@ import {
 	PowerUp,
 	Leap,
 	Repeat,
-	Condition,
 	Sequence,
+	Selector,
+	Once,
+	Parallel,
+	BackAway,
+	Telegraph,
+	LaserSight,
+	DashTowardPlayer,
+	ShakeCamera,
+	Tired,
+	Wait,
 } from "../lib/behaviors";
+import type { Behavior } from "../lib/Behavior";
 import { BaseMonster } from "./BaseMonster";
 import { MountainMonster } from "./MountainMonster";
 
@@ -39,7 +49,7 @@ export class MountainBoss extends BaseMonster {
 	}
 
 	getInitialState() {
-		return "initial";
+		return "main";
 	}
 
 	initSprites() {
@@ -103,65 +113,150 @@ export class MountainBoss extends BaseMonster {
 			enemy.hitPoints = 1;
 			return enemy;
 		};
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state);
-			case "roar1":
-				this.nextState = "spawn1";
-				return new Roar(state);
-			case "spawn1":
-				this.nextState = "leftrightmarch";
-				return new SpawnEnemies(state, {
-					enemiesToSpawn: 4,
-					maxSpawnedEnemies: 8,
-					createMonster,
+		return new Sequence(state, {
+			loopIf: () => true,
+			creators: [
+				() =>
+					new Once(state, {
+						key: "intro",
+						creator: () =>
+							new Sequence(state, {
+								creators: [
+									() => new WaitForActive(state, { invulnerable: true }),
+									() => new Roar(state),
+								],
+							}),
+					}),
+				() =>
+					new SpawnEnemies(state, {
+						enemiesToSpawn: 2,
+						maxSpawnedEnemies: 3,
+						createMonster,
+					}),
+				() => new LeftRightMarch(state, { speed: 80 }),
+				() => this.#createNextAttack(state),
+			],
+		});
+	}
+
+	/**
+	 * Attacks happen in a fixed order so the player can learn them.
+	 */
+	#createNextAttack(state: string): Behavior {
+		const attacks = [
+			() => this.#createRockAttack(state),
+			() => this.#createLeapAttack(state),
+			() => this.#createChargeAttack(state),
+		];
+		const attack = attacks[this.#attackCount % attacks.length];
+		this.#attackCount++;
+		return attack();
+	}
+
+	#createRockAttack(state: string): Behavior {
+		return new Sequence(state, {
+			creators: [
+				() => new PowerUp(state, { scale: 3, chargeTime: 800 }),
+				() =>
+					new Leap(state, {
+						jumpTime: 800,
+						jumpHeight: 40,
+						shakeOnLand: true,
+						postAttackTime: 800,
+						targetPosition: this.body?.center
+							? { x: this.body.center.x, y: this.body.center.y }
+							: { x: 0, y: 0 },
+					}),
+				() =>
+					new ThrowRocks(state, {
+						speed: 500,
+						rockCount: 4,
+						delayBeforeEnd: 1200,
+						delayBetweenRocks: 600,
+					}),
+			],
+		});
+	}
+
+	#createLeapAttack(state: string): Behavior {
+		return new Repeat(state, {
+			count: 3,
+			createBehavior: () => {
+				return new Leap(state, {
+					shakeOnLand: true,
+					postAttackTime: 700,
 				});
-			case "leftrightmarch":
-				this.nextState = "attack";
-				return new LeftRightMarch(state, {
-					speed: 80,
-				});
-			case "attack":
-				this.nextState = "roar1";
-				this.#attackCount++;
-				return new Condition(state, {
-					condition: () => this.#attackCount % 2 !== 0,
-					onSuccess: () =>
-						new Sequence(state, {
-							creators: [
-								() => new PowerUp(state, { scale: 3, chargeTime: 800 }),
-								() =>
-									new Leap(state, {
-										jumpTime: 800,
-										jumpHeight: 40,
-										shakeOnLand: true,
-										postAttackTime: 800,
-										targetPosition: this.body?.center
-											? { x: this.body.center.x, y: this.body.center.y }
-											: { x: 0, y: 0 },
-									}),
-								() =>
-									new ThrowRocks(state, {
-										speed: 500,
-										rockCount: 4,
-										delayBeforeEnd: 1200,
-										delayBetweenRocks: 600,
-									}),
-							],
-						}),
-					onFailure: () =>
-						new Repeat(state, {
-							count: 3,
-							createBehavior: () => {
-								return new Leap(state, {
-									shakeOnLand: true,
-									postAttackTime: 700,
-								});
-							},
-						}),
-				});
-		}
+			},
+		});
+	}
+
+	/**
+	 * Back up, rumble, aim, and charge across the room. If the boss crashes
+	 * into a wall it is stunned and tired, giving the player an opening.
+	 */
+	#createChargeAttack(state: string): Behavior {
+		const chargeColor = 0xff3b1f;
+		let target: { x: number; y: number } | undefined;
+		return new Sequence(state, {
+			creators: [
+				() => new BackAway(state, { speed: 30, duration: 400 }),
+				() =>
+					new Telegraph(state, {
+						duration: 700,
+						shake: 1,
+						flashColor: chargeColor,
+						dust: true,
+					}),
+				() =>
+					new LaserSight(state, {
+						isHidden: false,
+						fromCenter: true,
+						minLength: 300,
+						color: chargeColor,
+						postAttackTime: 350,
+						onTarget: (aimedAt) => {
+							target = aimedAt;
+						},
+					}),
+				() =>
+					new Selector(state, {
+						creators: [
+							// Crashed into a wall.
+							() =>
+								new Sequence(state, {
+									creators: [
+										() =>
+											new DashTowardPlayer(state, {
+												speed: 220,
+												postAttackTime: 2000,
+												doNotStop: true,
+												stopOnWall: true,
+												targetPosition: target,
+											}),
+										() => new ShakeCamera(state, { duration: 500 }),
+										// The crash shakes rocks loose from the ceiling.
+										() =>
+											new Parallel(state, {
+												creators: [
+													() => new Tired(state, { duration: 2000 }),
+													() =>
+														new ThrowRocks(state, {
+															speed: 400,
+															rockCount: 2,
+															delayBeforeEnd: 600,
+															delayBetweenRocks: 500,
+															animate: false,
+														}),
+												],
+											}),
+									],
+								}),
+							// Never hit a wall.
+							() => new Wait(state, 600),
+						],
+					}),
+			],
+		});
 	}
 
 	playHitSound() {
@@ -172,12 +267,5 @@ export class MountainBoss extends BaseMonster {
 
 	playDestroySound() {
 		this.scene.sound.play("destroy");
-	}
-
-	isHittable(): boolean {
-		return (
-			this.getCurrentState() !== "initial" &&
-			!this.getCurrentState()?.includes("roar")
-		);
 	}
 }
