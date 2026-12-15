@@ -319,6 +319,16 @@ export class BaseMonster extends Phaser.Physics.Arcade.Sprite {
 
 	updateAfterBehavior(): void {}
 
+	/**
+	 * The fraction of hit points remaining, from 1 (full) to 0.
+	 */
+	getHealthRatio(): number {
+		if (!this.#maxHitPoints) {
+			return 1;
+		}
+		return this.hitPoints / this.#maxHitPoints;
+	}
+
 	#initHealthBar(): void {
 		if (this.#activationStatus !== "not-started") {
 			return;

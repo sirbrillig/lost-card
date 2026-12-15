@@ -424,20 +424,31 @@ export class Idle implements Behavior {
 export class Burrow implements Behavior {
 	#speed = 90;
 	#postAttackTime = 900;
+	#travelTime = 600;
+	#rumble: boolean = false;
 	#hitsOnAppear: boolean = false;
 	#targetPosition: { x: number; y: number } | undefined = undefined;
+	#dustEmitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined;
 	name: string;
 
 	constructor(
 		name: string,
 		options?: {
 			speed?: number;
+			// How long to wait at the target before appearing.
 			postAttackTime?: number;
+			// How long to travel underground to the target.
+			travelTime?: number;
+			// Kick up dust along the path and shake the ground at the target
+			// while waiting so the player can see where it will appear.
+			rumble?: boolean;
 			hitsOnAppear?: boolean;
 			targetPosition?: { x: number; y: number };
 		}
 	) {
 		this.name = name;
+		this.#travelTime = options?.travelTime ?? this.#travelTime;
+		this.#rumble = options?.rumble ?? this.#rumble;
 		this.#speed = options?.speed ?? this.#speed;
 		this.#postAttackTime = options?.postAttackTime ?? this.#postAttackTime;
 		this.#hitsOnAppear = options?.hitsOnAppear ?? this.#hitsOnAppear;
@@ -473,9 +484,30 @@ export class Burrow implements Behavior {
 		const startX = sprite.x;
 		const startY = sprite.y;
 		sprite.setVisible(false);
+		if (this.#rumble) {
+			this.#dustEmitter = sprite.scene.add.particles(
+				shadow.x,
+				shadow.y,
+				"monster_explode1",
+				{
+					frame: [1, 2, 3],
+					lifespan: 500,
+					speed: { min: 20, max: 60 },
+					angle: { min: 180, max: 360 },
+					scale: { start: 0.6, end: 0 },
+					alpha: 0.8,
+					tint:
+						"primaryColor" in sprite
+							? (sprite.primaryColor as number)
+							: undefined,
+					frequency: 40,
+				}
+			);
+			this.#dustEmitter.setDepth(config.effectDepth);
+		}
 		sprite.scene.tweens.add({
 			targets: sprite,
-			duration: 600,
+			duration: this.#travelTime,
 			x: target.x,
 			y: target.y,
 			onUpdate: (tween) => {
@@ -483,8 +515,13 @@ export class Burrow implements Behavior {
 				// Have shadow follow sprite
 				shadow.x = startX + (target.x - startX) * progress;
 				shadow.y = startY + (target.y - startY) * progress;
+				this.#dustEmitter?.setPosition(shadow.x, shadow.y);
 			},
 			onComplete: () => {
+				if (this.#rumble) {
+					sprite.scene.cameras.main.shake(this.#postAttackTime, 0.004);
+					vibrate(sprite.scene, 1, this.#postAttackTime);
+				}
 				sprite.scene.time.addEvent({
 					delay: this.#postAttackTime,
 					callback: () => {
@@ -507,6 +544,8 @@ export class Burrow implements Behavior {
 							);
 						}
 						shadow?.destroy();
+						stopAndDestroyEmitter(this.#dustEmitter);
+						this.#dustEmitter = undefined;
 						sprite?.data?.set(DataKeys.IsHarmless, harmless);
 						sprite?.data?.set(DataKeys.Hittable, hittable);
 						sprite?.data?.set(DataKeys.Pushable, pushable);
@@ -515,6 +554,11 @@ export class Burrow implements Behavior {
 				});
 			},
 		});
+	}
+
+	cleanUp(): void {
+		stopAndDestroyEmitter(this.#dustEmitter);
+		this.#dustEmitter = undefined;
 	}
 }
 
@@ -3139,6 +3183,62 @@ export class FireBallRing implements Behavior {
 	}
 }
 
+/**
+ * Fire rocks outward in all directions at once, eg: as a shockwave.
+ *
+ * Use `angleOffset` to rotate the ring so that consecutive rings leave
+ * different gaps.
+ */
+export class RockBallRing implements Behavior {
+	#speed = 80;
+	#postAttackTime = 600;
+	#count: number = 8;
+	#angleOffset: number = 0;
+	#timer: Phaser.Time.TimerEvent | undefined;
+	name: string;
+
+	constructor(
+		name: string,
+		config?: {
+			speed?: number;
+			postAttackTime?: number;
+			count?: number;
+			angleOffset?: number;
+		}
+	) {
+		this.name = name;
+		this.#speed = config?.speed ?? this.#speed;
+		this.#postAttackTime = config?.postAttackTime ?? this.#postAttackTime;
+		this.#count = config?.count ?? this.#count;
+		this.#angleOffset = config?.angleOffset ?? this.#angleOffset;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	) {
+		for (let i = 0; i < this.#count; i++) {
+			new RangedRockBall(this.name, {
+				speed: this.#speed,
+				postAttackTime: 0,
+				forceDirectionDegree: this.#angleOffset + (360 / this.#count) * i,
+			}).init(sprite, () => {});
+		}
+		this.#timer = sprite.scene.time.addEvent({
+			delay: this.#postAttackTime,
+			callback: () => {
+				this.#timer = undefined;
+				goToNextState();
+			},
+		});
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+	}
+}
+
 export class FireWall implements Behavior {
 	#speed = 5000;
 	#fireHeight = 16;
@@ -4879,6 +4979,27 @@ export class Rotate implements Behavior {
 		goToNextState: BehaviorCompleteCallback
 	): void {
 		sprite.setRotation(Phaser.Math.DegToRad(this.#angle));
+		goToNextState();
+	}
+}
+
+/**
+ * A leaf that runs a function and succeeds immediately.
+ */
+export class Do implements Behavior {
+	name: string;
+	#action: () => void;
+
+	constructor(name: string, action: () => void) {
+		this.name = name;
+		this.#action = action;
+	}
+
+	init(
+		_sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		this.#action();
 		goToNextState();
 	}
 }
