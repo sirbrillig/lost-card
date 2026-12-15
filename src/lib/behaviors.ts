@@ -125,6 +125,8 @@ export class WaitForActive implements Behavior {
 
 export class Roar implements Behavior {
 	name: string;
+	#isHoldingHittable = false;
+	#wasHittable: boolean = true;
 
 	constructor(name: string) {
 		this.name = name;
@@ -138,6 +140,12 @@ export class Roar implements Behavior {
 			throw new Error("Could not update monster");
 		}
 		sprite.body.stop();
+		// The monster cannot be hit while roaring. This used to be handled by
+		// checking the state name in each monster's `isHittable()` but that does
+		// not work inside a behavior tree where all nodes share one name.
+		this.#wasHittable = sprite.data.get(DataKeys.Hittable);
+		this.#isHoldingHittable = true;
+		sprite.data.set(DataKeys.Hittable, false);
 		sprite.anims.play("roar", true);
 		const roar = sprite.scene.sound.add("roar", {
 			loop: false,
@@ -188,6 +196,7 @@ export class Roar implements Behavior {
 			MainEvents.emit(Events.StunPlayer, false);
 			roar.stop();
 			effect?.destroy();
+			this.#restoreHittable(sprite);
 
 			goToNextState();
 		});
@@ -197,6 +206,18 @@ export class Roar implements Behavior {
 		if (!sprite.body || !isDynamicSprite(sprite)) {
 			throw new Error("Could not update monster");
 		}
+	}
+
+	cleanUp(sprite: Phaser.GameObjects.Sprite): void {
+		this.#restoreHittable(sprite);
+	}
+
+	#restoreHittable(sprite: Phaser.GameObjects.Sprite): void {
+		if (!this.#isHoldingHittable) {
+			return;
+		}
+		this.#isHoldingHittable = false;
+		sprite?.data?.set(DataKeys.Hittable, this.#wasHittable);
 	}
 }
 
@@ -1137,6 +1158,386 @@ export class PowerUp implements Behavior {
 		}
 		this.#effect?.setPosition(sprite.body.center.x, sprite.body.center.y);
 	}
+}
+
+interface SavedTint {
+	isTinted: boolean;
+	tintFill: boolean;
+	color: number;
+}
+
+function saveTint(sprite: Phaser.GameObjects.Sprite): SavedTint {
+	return {
+		isTinted: sprite.isTinted,
+		tintFill: sprite.tintFill,
+		color: sprite.tintTopLeft,
+	};
+}
+
+function restoreTint(sprite: Phaser.GameObjects.Sprite, saved: SavedTint) {
+	if (!saved.isTinted) {
+		sprite.clearTint();
+		return;
+	}
+	if (saved.tintFill) {
+		sprite.setTintFill(saved.color);
+		return;
+	}
+	sprite.setTint(saved.color);
+}
+
+/**
+ * Warn the player that an attack is coming using effects and movement rather
+ * than animation frames.
+ *
+ * The sprite stops and then, depending on the options:
+ *
+ * - `squash`: crouches by tweening its scale (eg: 0.15 is 15% wider and
+ *   shorter) and snaps back to normal when the telegraph ends, which reads as
+ *   releasing into the attack.
+ * - `shake`: rumbles in place by this many pixels.
+ * - `flashColor`: blinks this color during the second half of the telegraph.
+ * - `dust`: kicks up dust at its feet.
+ * - `sound`: plays this sound key until the telegraph ends.
+ *
+ * Use a different combination (especially of `flashColor`) for each attack so
+ * the player can learn to read them.
+ */
+export class Telegraph implements Behavior {
+	name: string;
+	#duration: number = 600;
+	#squash: number = 0;
+	#shake: number = 0;
+	#flashColor: number | undefined;
+	#dust: boolean = false;
+	#soundKey: string | undefined;
+
+	#sprite: Phaser.GameObjects.Sprite | undefined;
+	#original: { scaleX: number; scaleY: number } | undefined;
+	#shakeOffset: number = 0;
+	#savedTint: SavedTint | undefined;
+	#tweens: Phaser.Tweens.Tween[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
+	#sound: Phaser.Sound.BaseSound | undefined;
+	#dustEmitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			duration?: number;
+			squash?: number;
+			shake?: number;
+			flashColor?: number;
+			dust?: boolean;
+			sound?: string;
+		}
+	) {
+		this.name = name;
+		this.#duration = config?.duration ?? this.#duration;
+		this.#squash = config?.squash ?? this.#squash;
+		this.#shake = config?.shake ?? this.#shake;
+		this.#flashColor = config?.flashColor;
+		this.#dust = config?.dust ?? this.#dust;
+		this.#soundKey = config?.sound;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		sprite.body.stop();
+		this.#sprite = sprite;
+		this.#original = { scaleX: sprite.scaleX, scaleY: sprite.scaleY };
+		this.#savedTint = saveTint(sprite);
+
+		if (this.#squash) {
+			this.#tweens.push(
+				sprite.scene.tweens.add({
+					targets: sprite,
+					scaleX: this.#original.scaleX * (1 + this.#squash),
+					scaleY: this.#original.scaleY * (1 - this.#squash),
+					duration: this.#duration * 0.7,
+					ease: "Sine.easeOut",
+				})
+			);
+		}
+
+		if (this.#shake) {
+			// Shake relative to wherever the sprite is so that we don't undo any
+			// knockback that happens during the telegraph.
+			this.#tweens.push(
+				sprite.scene.tweens.addCounter({
+					from: -this.#shake,
+					to: this.#shake,
+					duration: 40,
+					yoyo: true,
+					repeat: -1,
+					onUpdate: (tween) => {
+						const offset = tween.getValue() ?? 0;
+						sprite.x += offset - this.#shakeOffset;
+						this.#shakeOffset = offset;
+					},
+				})
+			);
+		}
+
+		if (this.#flashColor !== undefined) {
+			const flashColor = this.#flashColor;
+			const savedTint = this.#savedTint;
+			let isFlashing = false;
+			this.#timers.push(
+				sprite.scene.time.addEvent({
+					delay: this.#duration / 2,
+					callback: () => {
+						this.#timers.push(
+							sprite.scene.time.addEvent({
+								delay: 90,
+								loop: true,
+								callback: () => {
+									isFlashing = !isFlashing;
+									if (isFlashing) {
+										sprite.setTintFill(flashColor);
+									} else {
+										restoreTint(sprite, savedTint);
+									}
+								},
+							})
+						);
+					},
+				})
+			);
+		}
+
+		if (this.#dust) {
+			this.#dustEmitter = sprite.scene.add.particles(
+				sprite.body.center.x,
+				sprite.body.bottom,
+				"monster_explode1",
+				{
+					frame: [1, 2, 3],
+					lifespan: 400,
+					speed: { min: 20, max: 50 },
+					angle: { min: 180, max: 360 },
+					scale: { start: 0.4, end: 0 },
+					alpha: 0.7,
+					tint:
+						"primaryColor" in sprite
+							? (sprite.primaryColor as number)
+							: undefined,
+					frequency: 80,
+				}
+			);
+			this.#dustEmitter.setDepth(config.effectDepth);
+		}
+
+		if (this.#soundKey) {
+			this.#sound = sprite.scene.sound.add(this.#soundKey);
+			this.#sound.play();
+		}
+
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: this.#duration,
+				callback: () => {
+					this.#restore();
+					goToNextState();
+				},
+			})
+		);
+	}
+
+	cleanUp(): void {
+		this.#restore();
+	}
+
+	#restore(): void {
+		this.#tweens.forEach((tween) => tween.remove());
+		this.#tweens = [];
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#sound?.stop();
+		this.#sound?.destroy();
+		this.#sound = undefined;
+		stopAndDestroyEmitter(this.#dustEmitter);
+		this.#dustEmitter = undefined;
+
+		const sprite = this.#sprite;
+		if (!sprite?.scene) {
+			return;
+		}
+		sprite.x -= this.#shakeOffset;
+		this.#shakeOffset = 0;
+		if (this.#original) {
+			sprite.setScale(this.#original.scaleX, this.#original.scaleY);
+			this.#original = undefined;
+		}
+		if (this.#savedTint) {
+			restoreTint(sprite, this.#savedTint);
+			this.#savedTint = undefined;
+		}
+	}
+}
+
+/**
+ * The sprite is exhausted for a time, giving the player an opening to attack.
+ *
+ * This is shown without animation frames: the animation freezes, the sprite
+ * turns grey, breathes heavily (by tweening its scale), and drips sweat. It
+ * can also be knocked back by attacks while tired (`pushable`, default true).
+ */
+export class Tired implements Behavior {
+	name: string;
+	#duration: number = 1500;
+	#tint: number = 0x8a8a8a;
+	#pushable: boolean = true;
+
+	#sprite: Phaser.GameObjects.Sprite | undefined;
+	#original: { scaleX: number; scaleY: number } | undefined;
+	#savedTint: SavedTint | undefined;
+	#wasPushable: boolean | undefined;
+	#tweens: Phaser.Tweens.Tween[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
+
+	constructor(
+		name: string,
+		config?: {
+			duration?: number;
+			tint?: number;
+			pushable?: boolean;
+		}
+	) {
+		this.name = name;
+		this.#duration = config?.duration ?? this.#duration;
+		this.#tint = config?.tint ?? this.#tint;
+		this.#pushable = config?.pushable ?? this.#pushable;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		sprite.body.stop();
+		sprite.anims.pause();
+		this.#sprite = sprite;
+		this.#original = { scaleX: sprite.scaleX, scaleY: sprite.scaleY };
+		this.#savedTint = saveTint(sprite);
+		sprite.setTint(this.#tint);
+		this.#wasPushable = sprite.data.get(DataKeys.Pushable);
+		sprite.data.set(DataKeys.Pushable, this.#pushable);
+
+		this.#tweens.push(
+			sprite.scene.tweens.add({
+				targets: sprite,
+				scaleY: this.#original.scaleY * 0.93,
+				duration: 450,
+				yoyo: true,
+				repeat: -1,
+				ease: "Sine.easeInOut",
+			})
+		);
+
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: 500,
+				loop: true,
+				callback: () => this.#sweat(),
+			})
+		);
+
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: this.#duration,
+				callback: () => {
+					this.#restore();
+					goToNextState();
+				},
+			})
+		);
+	}
+
+	update(sprite: Phaser.GameObjects.Sprite): void {
+		// Getting hit clears the tint so we put it back.
+		if (this.#savedTint && !sprite.isTinted) {
+			sprite.setTint(this.#tint);
+		}
+	}
+
+	cleanUp(): void {
+		this.#restore();
+	}
+
+	#sweat(): void {
+		const sprite = this.#sprite;
+		if (!sprite?.body || !isDynamicSprite(sprite)) {
+			return;
+		}
+		const emitter = sprite.scene.add.particles(
+			sprite.body.center.x,
+			sprite.body.top - 4,
+			"monster_explode1",
+			{
+				frame: [1, 2],
+				lifespan: 500,
+				speedX: { min: -30, max: 30 },
+				speedY: { min: -40, max: -20 },
+				gravityY: 160,
+				scale: { start: 0.3, end: 0 },
+				alpha: 0.8,
+				tint: 0x9fd8ff,
+				emitting: false,
+			}
+		);
+		emitter.setDepth(config.effectDepth);
+		emitter.explode(2);
+		emitter.once(Phaser.GameObjects.Particles.Events.COMPLETE, () => {
+			emitter?.destroy();
+		});
+	}
+
+	#restore(): void {
+		this.#tweens.forEach((tween) => tween.remove());
+		this.#tweens = [];
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+
+		const sprite = this.#sprite;
+		if (!sprite?.scene) {
+			return;
+		}
+		if (this.#original) {
+			sprite.setScale(this.#original.scaleX, this.#original.scaleY);
+			sprite.anims.resume();
+			this.#original = undefined;
+		}
+		if (this.#savedTint) {
+			restoreTint(sprite, this.#savedTint);
+			this.#savedTint = undefined;
+		}
+		if (this.#wasPushable !== undefined) {
+			sprite.data?.set(DataKeys.Pushable, this.#wasPushable);
+			this.#wasPushable = undefined;
+		}
+	}
+}
+
+function stopAndDestroyEmitter(
+	emitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined
+): void {
+	if (!emitter) {
+		return;
+	}
+	// Let the existing particles fade out rather than vanishing.
+	emitter.stop();
+	emitter.scene?.time.addEvent({
+		delay: 500,
+		callback: () => emitter?.destroy(),
+	});
 }
 
 export class SlashTowardPlayer implements Behavior {
@@ -4049,9 +4450,9 @@ export class Condition implements Behavior {
 		);
 	}
 
-	#behaviorFinished(): void {
+	#behaviorFinished(success: boolean = true): void {
 		this.#behavior?.cleanUp?.(this.#sprite, this.#enemyManager);
-		this.#goToNextState();
+		this.#goToNextState(success);
 	}
 
 	update(): void {
@@ -4109,7 +4510,12 @@ export class Repeat implements Behavior {
 		);
 	}
 
-	#behaviorFinished(): void {
+	#behaviorFinished(success: boolean = true): void {
+		if (!success) {
+			// A child failed, which means the Repeat failed and we stop.
+			this.#goToNextState(false);
+			return;
+		}
 		this.#currentBehaviorCount += 1;
 		if (this.#currentBehaviorCount < this.#count) {
 			this.#behavior.cleanUp?.(this.#sprite, this.#enemyManager);
@@ -4257,5 +4663,218 @@ export class Rotate implements Behavior {
 	): void {
 		sprite.setRotation(Phaser.Math.DegToRad(this.#angle));
 		goToNextState();
+	}
+}
+
+/**
+ * A leaf that succeeds or fails immediately based on a function.
+ *
+ * Put this at the start of a Sequence to make the rest of the Sequence
+ * conditional.
+ */
+export class Check implements Behavior {
+	name: string;
+	#condition: () => boolean;
+
+	constructor(name: string, condition: () => boolean) {
+		this.name = name;
+		this.#condition = condition;
+	}
+
+	init(
+		_sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		goToNextState(this.#condition());
+	}
+}
+
+/**
+ * A leaf that does nothing for a time and then succeeds.
+ *
+ * Unlike Idle, this does not stop the sprite or change its animation.
+ */
+export class Wait implements Behavior {
+	name: string;
+	#duration: number;
+	#timer: Phaser.Time.TimerEvent | undefined;
+
+	constructor(name: string, duration: number) {
+		this.name = name;
+		this.#duration = duration;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		this.#timer = sprite.scene.time.addEvent({
+			delay: this.#duration,
+			callback: () => {
+				this.#timer = undefined;
+				goToNextState();
+			},
+		});
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+	}
+}
+
+/**
+ * A decorator that runs its child only the first time it is reached for a
+ * given sprite. Every time after that it succeeds immediately.
+ *
+ * Since behavior trees create new nodes every time they loop, the memory is
+ * stored on the sprite's data using `key`, which must be unique per sprite.
+ */
+export class Once implements Behavior {
+	name: string;
+	#key: string;
+	#creator: () => Behavior;
+	#behavior: Behavior | undefined;
+	#goToNextState: BehaviorCompleteCallback;
+	#sprite: Phaser.GameObjects.Sprite;
+	#enemyManager: EnemyManager;
+
+	constructor(
+		name: string,
+		config: {
+			key: string;
+			creator: () => Behavior;
+		}
+	) {
+		this.name = name;
+		this.#key = config.key;
+		this.#creator = config.creator;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback,
+		enemyManager: EnemyManager
+	): void {
+		const dataKey = `once-${this.#key}`;
+		if (sprite.data.get(dataKey)) {
+			goToNextState(true);
+			return;
+		}
+		sprite.data.set(dataKey, true);
+		this.#sprite = sprite;
+		this.#enemyManager = enemyManager;
+		this.#goToNextState = goToNextState;
+		this.#behavior = this.#creator();
+		this.#behavior.init(
+			this.#sprite,
+			this.#behaviorFinished.bind(this),
+			this.#enemyManager
+		);
+	}
+
+	#behaviorFinished(success: boolean = true): void {
+		this.#behavior?.cleanUp?.(this.#sprite, this.#enemyManager);
+		this.#behavior = undefined;
+		this.#goToNextState(success);
+	}
+
+	update(): void {
+		this.#behavior?.update?.(
+			this.#sprite,
+			this.#behaviorFinished.bind(this),
+			this.#enemyManager
+		);
+	}
+
+	cleanUp(): void {
+		this.#behavior?.cleanUp?.(this.#sprite, this.#enemyManager);
+		this.#behavior = undefined;
+	}
+}
+
+/**
+ * A Selector that tries its children in a weighted random order: it runs the
+ * first one picked and only moves on to the next if that one fails.
+ *
+ * If `avoidRepeatKey` is set, the child picked first last time will not be
+ * picked first this time (unless it is the only choice). Since behavior trees
+ * create new nodes every time they loop, the memory is stored on the sprite's
+ * data using that key, which must be unique per sprite.
+ */
+export class RandomSelector implements Behavior {
+	name: string;
+	#choices: Array<{ weight?: number; creator: () => Behavior }>;
+	#avoidRepeatKey: string | undefined;
+	#selector: Selector | undefined;
+
+	constructor(
+		name: string,
+		config: {
+			choices: Array<{ weight?: number; creator: () => Behavior }>;
+			avoidRepeatKey?: string;
+		}
+	) {
+		this.name = name;
+		this.#choices = config.choices;
+		this.#avoidRepeatKey = config.avoidRepeatKey;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback,
+		enemyManager: EnemyManager
+	): void {
+		const dataKey = this.#avoidRepeatKey
+			? `random-selector-${this.#avoidRepeatKey}`
+			: undefined;
+		const previousIndex: number | undefined = dataKey
+			? sprite.data.get(dataKey)
+			: undefined;
+		const order = this.#getWeightedOrder(previousIndex);
+		if (dataKey && order.length > 0) {
+			sprite.data.set(dataKey, order[0]);
+		}
+
+		this.#selector = new Selector(this.name, {
+			creators: order.map((index) => this.#choices[index].creator),
+		});
+		this.#selector.init(sprite, goToNextState, enemyManager);
+	}
+
+	#getWeightedOrder(indexToAvoid: number | undefined): number[] {
+		const remaining = this.#choices.map((_, index) => index);
+		const order: number[] = [];
+		while (remaining.length > 0) {
+			const candidates =
+				order.length === 0 && remaining.length > 1
+					? remaining.filter((index) => index !== indexToAvoid)
+					: remaining;
+			const totalWeight = candidates.reduce(
+				(total, index) => total + (this.#choices[index].weight ?? 1),
+				0
+			);
+			let roll = Phaser.Math.FloatBetween(0, totalWeight);
+			let picked = candidates[candidates.length - 1];
+			for (const index of candidates) {
+				roll -= this.#choices[index].weight ?? 1;
+				if (roll <= 0) {
+					picked = index;
+					break;
+				}
+			}
+			order.push(picked);
+			remaining.splice(remaining.indexOf(picked), 1);
+		}
+		return order;
+	}
+
+	update(): void {
+		this.#selector?.update();
+	}
+
+	cleanUp(): void {
+		this.#selector?.cleanUp();
+		this.#selector = undefined;
 	}
 }
