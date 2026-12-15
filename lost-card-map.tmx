@@ -11341,7 +11341,7 @@
   <object id="662" name="FullPotion" gid="2792" x="2784" y="2432" width="16" height="16"/>
   <object id="663" name="FullPotion" gid="2792" x="3456" y="1648" width="16" height="16"/>
   <object id="726" name="HalfHeart" gid="2810" x="4480" y="1936" width="16" height="16"/>
-  <object id="731" name="HalfHeart" gid="2810" x="1648" y="2016" width="16" height="16"/>
+  <object id="731" name="AuraCrystal" gid="2669" x="1648" y="2016" width="16" height="16"/>
   <object id="789" name="FullPotion" gid="2792" x="3286.78" y="462.548" width="16" height="16"/>
   <object id="807" name="HeartCard" gid="2870" x="2512" y="2064" width="16" height="16"/>
   <object id="810" name="SwordCard" gid="2882" x="2528" y="1872" width="16" height="16"/>
