@@ -25,7 +25,7 @@ import { BaseMonster } from "./BaseMonster";
 import { MountainMonster } from "./MountainMonster";
 
 export class MountainBoss extends BaseMonster {
-	hitPoints: number = 63;
+	hitPoints: number = 75;
 	isBoss = true;
 	enemyManager: EnemyManager;
 	#attackCount: number = 0;
@@ -213,7 +213,7 @@ export class MountainBoss extends BaseMonster {
 						fromCenter: true,
 						minLength: 300,
 						color: chargeColor,
-						postAttackTime: 350,
+						postAttackTime: 750,
 						onTarget: (aimedAt) => {
 							target = aimedAt;
 						},
@@ -238,13 +238,13 @@ export class MountainBoss extends BaseMonster {
 										() =>
 											new Parallel(state, {
 												creators: [
-													() => new Tired(state, { duration: 2000 }),
+													() => new Tired(state, { duration: 1300 }),
 													() =>
 														new ThrowRocks(state, {
 															speed: 400,
 															rockCount: 2,
-															delayBeforeEnd: 600,
-															delayBetweenRocks: 500,
+															delayBeforeEnd: 200,
+															delayBetweenRocks: 300,
 															animate: false,
 														}),
 												],
