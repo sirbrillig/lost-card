@@ -4230,6 +4230,8 @@ export class FollowPlayer implements Behavior {
 	#stopWhenCloseDistance: number | undefined;
 	#speed: number = 30;
 	#sensor: Sensor;
+	#timer: Phaser.Time.TimerEvent | undefined;
+	#walkSound = "water-walk";
 
 	constructor(
 		name: string,
@@ -4238,9 +4240,11 @@ export class FollowPlayer implements Behavior {
 			followTime?: number;
 			awareDistance?: number;
 			stopWhenCloseDistance?: number;
+			walkSound?: string;
 		}
 	) {
 		this.name = name;
+		this.#walkSound = config?.walkSound ?? this.#walkSound;
 		if (config?.followTime) {
 			this.#followTime = config.followTime;
 		}
@@ -4265,9 +4269,10 @@ export class FollowPlayer implements Behavior {
 		this.#sensor = new Sensor(sprite);
 
 		if (this.#followTime) {
-			sprite.scene.time.addEvent({
+			this.#timer = sprite.scene.time.addEvent({
 				delay: this.#followTime,
 				callback: () => {
+					this.#timer = undefined;
 					sprite?.body?.setVelocity(0);
 
 					goToNextState();
@@ -4318,7 +4323,7 @@ export class FollowPlayer implements Behavior {
 		);
 		if (this.#awareDistance) {
 			if (distance > this.#awareDistance) {
-				sprite.scene?.sound.stopByKey("water-walk");
+				sprite.scene?.sound.stopByKey(this.#walkSound);
 				sprite.body.stop();
 
 				goToNextState();
@@ -4328,7 +4333,7 @@ export class FollowPlayer implements Behavior {
 
 		// If we are extremely close we don't need to change course.
 		if (this.#stopWhenCloseDistance && distance < this.#stopWhenCloseDistance) {
-			sprite.scene?.sound.stopByKey("water-walk");
+			sprite.scene?.sound.stopByKey(this.#walkSound);
 			sprite.body.stop();
 
 			goToNextState();
@@ -4346,10 +4351,10 @@ export class FollowPlayer implements Behavior {
 		);
 		if (
 			!(sprite.scene.sound?.getAllPlaying() ?? []).some(
-				(sound) => sound.key === "water-walk"
+				(sound) => sound.key === this.#walkSound
 			)
 		) {
-			sprite.scene?.sound.play("water-walk");
+			sprite.scene?.sound.play(this.#walkSound);
 		}
 		const direction = getDirectionOfSpriteMovement(sprite.body);
 		if (direction === null) {
@@ -4360,9 +4365,12 @@ export class FollowPlayer implements Behavior {
 	}
 
 	cleanUp(sprite: Phaser.GameObjects.Sprite) {
+		// If we stopped early, don't let the follow timer end some later behavior.
+		this.#timer?.remove();
+		this.#timer = undefined;
 		this.#sensor.destroy();
 		if (isDynamicSprite(sprite)) {
-			sprite?.scene?.sound.stopByKey("water-walk");
+			sprite?.scene?.sound.stopByKey(this.#walkSound);
 			sprite?.body.stop();
 			sprite?.anims.stop();
 		}
