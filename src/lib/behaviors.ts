@@ -785,6 +785,7 @@ export class LeftRightMarch implements Behavior {
 	#minWalkTime = 600;
 	#maxWalkTime = 4000;
 	#moveUpDown = false;
+	#pace = false;
 	name: string;
 
 	constructor(
@@ -794,9 +795,15 @@ export class LeftRightMarch implements Behavior {
 			minWalkTime?: number;
 			maxWalkTime?: number;
 			moveUpDown?: boolean;
+			/**
+			 * Start toward the middle of the room and turn around at walls so the
+			 * walk stays visible in small rooms. Left/right only.
+			 */
+			pace?: boolean;
 		}
 	) {
 		this.name = name;
+		this.#pace = config?.pace ?? this.#pace;
 		if (config?.speed) {
 			this.#enemySpeed = config.speed;
 		}
@@ -821,7 +828,9 @@ export class LeftRightMarch implements Behavior {
 
 		const direction = this.#moveUpDown
 			? getWalkingDirectionUpDown(sprite)
-			: getWalkingDirectionLeftRight(sprite);
+			: this.#pace
+				? getWalkingDirectionTowardRoomCenter(sprite)
+				: getWalkingDirectionLeftRight(sprite);
 		sprite.data.set("direction", direction);
 		const walkSound = sprite.scene.sound.add("enemy-walk", {
 			loop: true,
@@ -858,6 +867,21 @@ export class LeftRightMarch implements Behavior {
 				goToNextState();
 			},
 		});
+	}
+
+	update(sprite: Phaser.GameObjects.Sprite): void {
+		if (!this.#pace || this.#moveUpDown || !isDynamicSprite(sprite)) {
+			return;
+		}
+		if (sprite.body.blocked.left && sprite.body.velocity.x <= 0) {
+			sprite.data.set("direction", SpriteRight);
+			sprite.anims.play("right", true);
+			sprite.body.setVelocityX(this.#enemySpeed);
+		} else if (sprite.body.blocked.right && sprite.body.velocity.x >= 0) {
+			sprite.data.set("direction", SpriteLeft);
+			sprite.anims.play("left", true);
+			sprite.body.setVelocityX(-this.#enemySpeed);
+		}
 	}
 
 	#getWalkingTime(): number {
@@ -4279,6 +4303,18 @@ function getWalkingDirectionUpDown(
 		}
 	}
 	return direction as SpriteDirection;
+}
+
+function getWalkingDirectionTowardRoomCenter(
+	sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
+): SpriteDirection {
+	const room = getActiveRoom();
+	if (room?.x === undefined || room.width === undefined) {
+		return getWalkingDirectionLeftRight(sprite);
+	}
+	return sprite.body.center.x < room.x + room.width / 2
+		? SpriteRight
+		: SpriteLeft;
 }
 
 function getWalkingDirectionLeftRight(
