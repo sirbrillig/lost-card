@@ -2859,9 +2859,19 @@ export class LaserSight implements Behavior {
 	#isHidden = true;
 	#fromCenter = false;
 	#onTarget: undefined | ((target: { x: number; y: number }) => void);
-	#effect: Phaser.GameObjects.Line | undefined;
+	#effect: Phaser.GameObjects.Graphics | undefined;
+	#effectTween: Phaser.Tweens.Tween | undefined;
 	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
+
+	// How long the line takes to shoot out from the monster.
+	static #extendTime = 150;
+	// The line flashes solid this long before the attack to show it's coming.
+	static #lockOnTime = 150;
+	static #dashLength = 6;
+	static #dashGap = 4;
+	// How fast the dashes march toward the target, in pixels per second.
+	static #dashSpeed = 60;
 
 	constructor(
 		name: string,
@@ -2916,35 +2926,117 @@ export class LaserSight implements Behavior {
 			minLength: this.#minLength,
 		});
 		if (!this.#isHidden) {
-			this.#effect = sprite.scene.add.line(
-				0,
-				0,
-				start.x,
-				start.y,
-				target.x,
-				target.y,
-				this.#color
-			);
-			this.#effect.setOrigin(0);
-			this.#effect.setLineWidth(2);
+			const effect = sprite.scene.add.graphics();
+			this.#effect = effect;
+			this.#effectTween = sprite.scene.tweens.addCounter({
+				from: 0,
+				to: this.#postAttackTime,
+				duration: this.#postAttackTime,
+				onUpdate: (tween) =>
+					this.#drawSight(effect, start, target, tween.getValue() ?? 0),
+			});
 		}
 		this.#timer = sprite.scene.time.addEvent({
 			delay: this.#postAttackTime,
 			callback: () => {
 				this.#timer = undefined;
-				this.#effect?.destroy();
-				this.#effect = undefined;
+				this.#removeEffect();
 				goToNextState();
 			},
 		});
 		this.#onTarget?.(target);
 	}
 
+	/**
+	 * Draw the sight at `elapsed` ms: a dashed core marching toward the target
+	 * over a soft glow, shooting out from the monster, brightening as the attack
+	 * nears, and flashing solid just before it happens.
+	 */
+	#drawSight(
+		effect: Phaser.GameObjects.Graphics,
+		start: { x: number; y: number },
+		target: { x: number; y: number },
+		elapsed: number
+	) {
+		effect.clear();
+		const length = Phaser.Math.Distance.Between(
+			start.x,
+			start.y,
+			target.x,
+			target.y
+		);
+		if (length === 0) {
+			return;
+		}
+		const dirX = (target.x - start.x) / length;
+		const dirY = (target.y - start.y) / length;
+		const pointAt = (distance: number) => ({
+			x: start.x + dirX * distance,
+			y: start.y + dirY * distance,
+		});
+
+		const extendTime = Math.min(
+			LaserSight.#extendTime,
+			this.#postAttackTime / 4
+		);
+		const reach =
+			length * Phaser.Math.Easing.Cubic.Out(Math.min(1, elapsed / extendTime));
+		const end = pointAt(reach);
+		const progress = elapsed / this.#postAttackTime;
+		const isLockedOn = this.#postAttackTime - elapsed <= LaserSight.#lockOnTime;
+
+		// Shift the core from the monster's color toward white as the attack
+		// nears.
+		const base = Phaser.Display.Color.IntegerToColor(this.#color);
+		const white = Phaser.Display.Color.IntegerToColor(0xffffff);
+		const tinted = Phaser.Display.Color.Interpolate.ColorWithColor(
+			base,
+			white,
+			100,
+			isLockedOn ? 70 : progress * 40
+		);
+		const coreColor = Phaser.Display.Color.GetColor(
+			tinted.r,
+			tinted.g,
+			tinted.b
+		);
+
+		effect.lineStyle(5, this.#color, isLockedOn ? 0.5 : 0.15 + progress * 0.2);
+		effect.lineBetween(start.x, start.y, end.x, end.y);
+
+		if (isLockedOn) {
+			effect.lineStyle(2, coreColor, 1);
+			effect.lineBetween(start.x, start.y, end.x, end.y);
+			return;
+		}
+
+		effect.lineStyle(1, coreColor, 0.6 + progress * 0.4);
+		const period = LaserSight.#dashLength + LaserSight.#dashGap;
+		const offset = ((elapsed / 1000) * LaserSight.#dashSpeed) % period;
+		for (
+			let dashStart = offset - period;
+			dashStart < reach;
+			dashStart += period
+		) {
+			const from = pointAt(Math.max(0, dashStart));
+			const to = pointAt(Math.min(reach, dashStart + LaserSight.#dashLength));
+			if (dashStart + LaserSight.#dashLength > 0) {
+				effect.lineBetween(from.x, from.y, to.x, to.y);
+			}
+		}
+	}
+
+	#removeEffect() {
+		this.#effectTween?.remove();
+		this.#effectTween = undefined;
+		this.#effect?.destroy();
+		this.#effect = undefined;
+	}
+
 	cleanUp(): void {
 		this.#timer?.remove();
 		this.#timer = undefined;
-		this.#effect?.destroy();
-		this.#effect = undefined;
+		this.#removeEffect();
 	}
 }
 
