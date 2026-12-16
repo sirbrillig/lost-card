@@ -4535,6 +4535,7 @@ export class ThrowRocks implements Behavior {
 	#isEnding = false;
 	#rockCount = 3;
 	#animate = true;
+	#aroundMonster: { minRadius: number; maxRadius: number } | undefined;
 	#sprite: Phaser.GameObjects.Sprite;
 	#rocksCreated: Phaser.GameObjects.Sprite[] = [];
 	#enemyManager: EnemyManager;
@@ -4549,10 +4550,14 @@ export class ThrowRocks implements Behavior {
 			delayBetweenRocks: number;
 			// Play the sprite's "throwrock" animation for each rock.
 			animate?: boolean;
+			// Drop rocks at random spots this far from the monster instead of on
+			// the player.
+			aroundMonster?: { minRadius: number; maxRadius: number };
 		}
 	) {
 		this.name = name;
 		this.#animate = config.animate ?? this.#animate;
+		this.#aroundMonster = config.aroundMonster;
 		this.#speed = config.speed;
 		this.#rockCount = config.rockCount;
 		this.#delayBeforeEnd = config.delayBeforeEnd;
@@ -4575,13 +4580,13 @@ export class ThrowRocks implements Behavior {
 	}
 
 	createRock() {
-		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
 		if (this.#animate) {
 			this.#sprite.anims.play("throwrock");
 		}
+		const landing = this.#getLandingPoint();
 		const rock = this.#sprite.scene.add.sprite(
-			playerDamageHitbox.body.center.x,
-			playerDamageHitbox.body.center.y,
+			landing.x,
+			landing.y,
 			"dungeon_tiles_sprites",
 			865
 		);
@@ -4599,7 +4604,51 @@ export class ThrowRocks implements Behavior {
 		return rock;
 	}
 
+	#getLandingPoint(): { x: number; y: number } {
+		if (!this.#aroundMonster || !isDynamicSprite(this.#sprite)) {
+			return getPlayerDamageHitboxOrThrow().body.center;
+		}
+		const { minRadius, maxRadius } = this.#aroundMonster;
+		const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+		const distance = Phaser.Math.Between(minRadius, maxRadius);
+		const point = {
+			x: this.#sprite.body.center.x + Math.cos(angle) * distance,
+			y: this.#sprite.body.center.y + Math.sin(angle) * distance,
+		};
+		// Keep rocks off the room's outer walls.
+		const room = getActiveRoom();
+		if (
+			room?.x === undefined ||
+			room.y === undefined ||
+			room.width === undefined ||
+			room.height === undefined
+		) {
+			return point;
+		}
+		const wallSize = 16;
+		return {
+			x: Phaser.Math.Clamp(
+				point.x,
+				room.x + wallSize * 1.5,
+				room.x + room.width - wallSize * 1.5
+			),
+			y: Phaser.Math.Clamp(
+				point.y,
+				room.y + wallSize * 1.5,
+				room.y + room.height - wallSize * 1.5
+			),
+		};
+	}
+
 	dropRock(tile: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody) {
+		// Mark where the rock will land.
+		const shadow = createShadowSprite({
+			scene: this.#sprite.scene,
+			x: tile.x,
+			y: tile.y,
+		});
+		tile.once(Phaser.GameObjects.Events.DESTROY, () => shadow.destroy());
+
 		tile.setVisible(true);
 		const tileFinalHeight = tile.y;
 		const tileInitialHeight = 70;
@@ -4616,6 +4665,7 @@ export class ThrowRocks implements Behavior {
 			y: tileFinalHeight,
 			duration: this.#speed,
 			onComplete: () => {
+				shadow.destroy();
 				this.showRock(tile);
 				this.#sprite.scene?.sound.play("rock-destroy", {
 					loop: false,
