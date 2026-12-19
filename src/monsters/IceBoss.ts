@@ -9,6 +9,7 @@ import {
 	FireWall,
 	LaserSight,
 	Telegraph,
+	Tired,
 } from "../lib/behaviors";
 import {
 	type Creator,
@@ -120,7 +121,8 @@ export class IceBoss extends BaseMonster {
 	/**
 	 * Charge up, aim, and fire a beam at the player that freezes the water it
 	 * crosses, leaving a path the player can use to reach the boss. The aim line
-	 * shows where that path will be.
+	 * shows where that path will be, and the boss tires afterward so there is
+	 * time to use it.
 	 */
 	#createIceBeam(): Creator {
 		let target: { x: number; y: number } | undefined;
@@ -136,7 +138,9 @@ export class IceBoss extends BaseMonster {
 				},
 			}),
 			// Fire where the laser aimed.
-			act(IceBeam, 150, { targetPosition: () => target })
+			act(IceBeam, 150, { targetPosition: () => target }),
+			// Rest so the player can cross the new ice and hit back.
+			act(Tired, { duration: 1500, pushable: false })
 		);
 	}
 
