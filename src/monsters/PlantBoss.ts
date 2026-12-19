@@ -14,11 +14,13 @@ import {
 	SeekingVine,
 	SpawnEnemies,
 	TeleportToPlatform,
-	Repeat,
 } from "../lib/behaviors";
+import { act, loop, once, repeat, run, seq, tree } from "../lib/behaviorTree";
 import { Flower } from "./Flower";
 import { BaseMonster } from "./BaseMonster";
 import { getMap, getActiveRoom } from "../lib/components";
+
+const vineSpeed = 90;
 
 export class PlantBoss extends BaseMonster {
 	hitPoints: number = 64;
@@ -27,6 +29,7 @@ export class PlantBoss extends BaseMonster {
 	enemyManager: EnemyManager;
 	currentSide: "left" | "right" = "left";
 	monsters: BaseMonster[] = [];
+	#previousFlowerTiles: Phaser.Tilemaps.Tile[] = [];
 
 	constructor(
 		scene: Phaser.Scene,
@@ -48,7 +51,7 @@ export class PlantBoss extends BaseMonster {
 	}
 
 	getInitialState() {
-		return "initial";
+		return "main";
 	}
 
 	initSprites() {
@@ -101,112 +104,83 @@ export class PlantBoss extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		const vineSpeed = 90;
-		const previousMonsterPositions: Phaser.Tilemaps.Tile[] = [];
-		const createMonster = () => {
-			if (!this.body) {
-				throw new Error("monster is invalid");
-			}
-
-			const map = getMap();
-			const activeRoom = getActiveRoom();
-			const enemyArea = map.findObject(
-				"MetaObjects",
-				(obj) =>
-					obj.name ===
-					(this.currentSide === "left"
-						? "PlantBossRightSide"
-						: "PlantBossLeftSide")
-			);
-			if (!enemyArea || !activeRoom) {
-				throw new Error("cannot find summon area");
-			}
-			if (!hasXandY(enemyArea) || !hasWidthAndHeight(enemyArea)) {
-				throw new Error("cannot find summon area");
-			}
-			// Choose tile at random within area
-			const tiles = getTilesInRoom(map, activeRoom).filter((tile) => {
-				if (
-					!doRectanglesOverlap(
-						{
-							x: tile.pixelX,
-							y: tile.pixelY,
-							width: tile.width,
-							height: tile.height,
-						},
-						enemyArea
-					)
-				) {
-					return false;
-				}
-				return true;
-			});
-			if (tiles.length < 1) {
-				throw new Error("No tiles in room to summon to");
-			}
-			let targetTile: Phaser.Tilemaps.Tile;
-			do {
-				targetTile = tiles[Phaser.Math.Between(0, tiles.length - 1)];
-			} while (previousMonsterPositions.includes(targetTile));
-			previousMonsterPositions.push(targetTile);
-			const x = targetTile.pixelX + targetTile.width / 2;
-			const y = targetTile.pixelY + targetTile.height / 2;
-			const monster = new Flower(this.scene, this.enemyManager, x, y);
-			this.monsters.push(monster);
-			return monster;
-		};
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state);
-			case "roar1":
-				this.nextState = "attack1";
-				return new Roar(state);
-			case "walk":
-				this.nextState = "attack1";
-				return new RandomlyWalk(state, {
-					speed: 75,
-					minWalkTime: 500,
-					maxWalkTime: 3000,
-				});
-			case "attack1":
-				this.nextState = "teleport";
-				return new Repeat(state, {
-					count: 3,
-					createBehavior: () => {
-						return new SeekingVine(state, vineSpeed, 550);
-					},
-				});
-			case "teleport":
-				this.monsters.forEach((monster) => monster.silentKill());
-				this.currentSide = this.currentSide === "left" ? "right" : "left";
-				this.nextState = "poof1";
-				return new TeleportToPlatform(state, 2000);
-			case "poof1":
-				this.nextState = "summon";
-				return new Repeat(state, {
-					count: 2,
-					createBehavior: () => {
-						return new Poof(state, { particleLifeSpan: 1500 });
-					},
-				});
-			case "summon":
-				previousMonsterPositions.length = 0;
-				this.nextState = "walk";
-				return new SpawnEnemies(state, {
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
+				),
+				repeat(3, act(SeekingVine, vineSpeed, 550)),
+				run(() => {
+					this.monsters.forEach((monster) => monster.silentKill());
+					this.monsters = [];
+					this.currentSide = this.currentSide === "left" ? "right" : "left";
+				}),
+				act(TeleportToPlatform, 2000),
+				repeat(2, act(Poof, { particleLifeSpan: 1500 })),
+				run(() => {
+					this.#previousFlowerTiles = [];
+				}),
+				act(SpawnEnemies, {
 					enemiesToSpawn: 6,
 					// We will handle the max ourselves so we set it really high (we
 					// could probably use spawnedEnemyCount directly instead).
 					maxSpawnedEnemies: 1000,
-					createMonster,
-				});
-		}
+					createMonster: () => this.#createFlower(),
+				}),
+				act(RandomlyWalk, {
+					speed: 75,
+					minWalkTime: 500,
+					maxWalkTime: 3000,
+				})
+			)
+		);
 	}
 
-	isHittable(): boolean {
-		return (
-			this.getCurrentState() !== "initial" &&
-			!this.getCurrentState()?.includes("roar")
+	/**
+	 * Summon a flower on a random tile on the side opposite the boss.
+	 */
+	#createFlower(): Flower {
+		const map = getMap();
+		const activeRoom = getActiveRoom();
+		const enemyArea = map.findObject(
+			"MetaObjects",
+			(obj) =>
+				obj.name ===
+				(this.currentSide === "left"
+					? "PlantBossRightSide"
+					: "PlantBossLeftSide")
 		);
+		if (!enemyArea || !activeRoom) {
+			throw new Error("cannot find summon area");
+		}
+		if (!hasXandY(enemyArea) || !hasWidthAndHeight(enemyArea)) {
+			throw new Error("cannot find summon area");
+		}
+		const tiles = getTilesInRoom(map, activeRoom).filter((tile) =>
+			doRectanglesOverlap(
+				{
+					x: tile.pixelX,
+					y: tile.pixelY,
+					width: tile.width,
+					height: tile.height,
+				},
+				enemyArea
+			)
+		);
+		if (tiles.length < 1) {
+			throw new Error("No tiles in room to summon to");
+		}
+		let targetTile: Phaser.Tilemaps.Tile;
+		do {
+			targetTile = tiles[Phaser.Math.Between(0, tiles.length - 1)];
+		} while (this.#previousFlowerTiles.includes(targetTile));
+		this.#previousFlowerTiles.push(targetTile);
+		const x = targetTile.pixelX + targetTile.width / 2;
+		const y = targetTile.pixelY + targetTile.height / 2;
+		const monster = new Flower(this.scene, this.enemyManager, x, y);
+		this.monsters.push(monster);
+		return monster;
 	}
 }
