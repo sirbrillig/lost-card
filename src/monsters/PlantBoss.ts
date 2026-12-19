@@ -54,7 +54,7 @@ const vineColor = 0x7dff5a;
 const sporeConfuseTime = 3000;
 
 export class PlantBoss extends BaseMonster {
-	hitPoints: number = 100;
+	hitPoints: number = 140;
 	isBoss = true;
 	primaryColor = 0x97a21a;
 	enemyManager: EnemyManager;
