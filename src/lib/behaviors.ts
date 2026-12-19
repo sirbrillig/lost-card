@@ -1502,6 +1502,8 @@ export class Tired implements Behavior {
 	#duration: number = 1500;
 	#tint: number = 0x8a8a8a;
 	#pushable: boolean = true;
+	#statusIconFrame: number | undefined;
+	#statusIcon: Phaser.GameObjects.Sprite | undefined;
 
 	#sprite: Phaser.GameObjects.Sprite | undefined;
 	#original: { scaleX: number; scaleY: number } | undefined;
@@ -1516,12 +1518,17 @@ export class Tired implements Behavior {
 			duration?: number;
 			tint?: number;
 			pushable?: boolean;
+			// Show a speech bubble with this frame of the "status-icons" sheet
+			// (like the one shown when the player is confused), eg: to say that
+			// the monster is stunned.
+			statusIcon?: number;
 		}
 	) {
 		this.name = name;
 		this.#duration = config?.duration ?? this.#duration;
 		this.#tint = config?.tint ?? this.#tint;
 		this.#pushable = config?.pushable ?? this.#pushable;
+		this.#statusIconFrame = config?.statusIcon;
 	}
 
 	init(
@@ -1551,6 +1558,18 @@ export class Tired implements Behavior {
 			})
 		);
 
+		if (this.#statusIconFrame !== undefined) {
+			const position = this.#getStatusIconPosition(sprite);
+			const icon = sprite.scene.add.sprite(
+				position.x,
+				position.y,
+				"status-icons",
+				this.#statusIconFrame
+			);
+			icon.setDepth(config.effectDepth);
+			this.#statusIcon = icon;
+		}
+
 		this.#timers.push(
 			sprite.scene.time.addEvent({
 				delay: 500,
@@ -1575,6 +1594,24 @@ export class Tired implements Behavior {
 		if (this.#savedTint && !sprite.isTinted) {
 			sprite.setTint(this.#tint);
 		}
+		if (this.#statusIcon) {
+			// Bob up and down like the player's status icon.
+			const position = this.#getStatusIconPosition(sprite);
+			const bob = Math.abs(Math.sin(sprite.scene.time.now / 250)) * 4;
+			this.#statusIcon.setPosition(position.x, position.y - bob);
+		}
+	}
+
+	#getStatusIconPosition(sprite: Phaser.GameObjects.Sprite): {
+		x: number;
+		y: number;
+	} {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			return { x: sprite.x, y: sprite.y };
+		}
+		// Above and to the left of the monster's head so the bubble's tail
+		// (at its bottom right) points at it.
+		return { x: sprite.body.left - 8, y: sprite.body.top - 14 };
 	}
 
 	cleanUp(): void {
@@ -1614,6 +1651,8 @@ export class Tired implements Behavior {
 		this.#tweens = [];
 		this.#timers.forEach((timer) => timer.remove());
 		this.#timers = [];
+		this.#statusIcon?.destroy();
+		this.#statusIcon = undefined;
 
 		const sprite = this.#sprite;
 		if (!sprite?.scene) {
@@ -2358,6 +2397,461 @@ export class SeekingVine implements Behavior {
 				goToNextState();
 			},
 		});
+	}
+}
+
+type SeedResult = "hit-player" | "wilted" | "reflected-hit";
+
+/**
+ * Fire seeds one at a time that chase the player. Each seed stops and flashes
+ * when it gets close, then dashes at where the player was and wilts, so the
+ * player can either sidestep the dash or swing at the seed. Hitting a seed
+ * with the sword knocks it back at the monster; if it lands, the remaining
+ * seeds wilt and `onReflectHit` is called. Finishes once every seed is gone.
+ */
+export class SeedVolley implements Behavior {
+	name: string;
+	#count = 3;
+	#delayBetweenSeeds = 550;
+	#speed = 90;
+	#onReflectHit: (() => void) | undefined;
+	#seeds: Seed[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
+	#launched = 0;
+	#finished = false;
+	#scene: Phaser.Scene | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			count?: number;
+			delayBetweenSeeds?: number;
+			speed?: number;
+			onReflectHit?: () => void;
+		}
+	) {
+		this.name = name;
+		this.#count = config?.count ?? this.#count;
+		this.#delayBetweenSeeds =
+			config?.delayBetweenSeeds ?? this.#delayBetweenSeeds;
+		this.#speed = config?.speed ?? this.#speed;
+		this.#onReflectHit = config?.onReflectHit;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		sprite.body.stop();
+		this.#scene = sprite.scene;
+		this.#launch(sprite, goToNextState);
+		if (this.#count > 1) {
+			this.#timers.push(
+				sprite.scene.time.addEvent({
+					delay: this.#delayBetweenSeeds,
+					repeat: this.#count - 2,
+					callback: () => this.#launch(sprite, goToNextState),
+				})
+			);
+		}
+	}
+
+	cleanUp(): void {
+		this.#finished = true;
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#seeds.forEach((seed) => seed.destroy());
+		this.#seeds = [];
+		this.#scene?.sound.stopByKey("fire-loop");
+	}
+
+	#launch(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (this.#finished || this.#launched >= this.#count) {
+			return;
+		}
+		const index = this.#launched;
+		this.#launched++;
+		const seed = new Seed(sprite.scene, sprite, {
+			speed: this.#speed,
+			sproutAngle: this.#getSproutAngle(sprite, index),
+			onDone: (result) => {
+				this.#seeds = this.#seeds.filter((other) => other !== seed);
+				if (result === "reflected-hit") {
+					this.#onReflectHit?.();
+					// Stop launching and wilt the rest so the stun starts right away.
+					this.#timers.forEach((timer) => timer.remove());
+					this.#timers = [];
+					this.#launched = this.#count;
+					this.#seeds.forEach((other) => other.wilt());
+				}
+				this.#finishIfDone(goToNextState);
+			},
+		});
+		this.#seeds.push(seed);
+	}
+
+	/**
+	 * Seeds sprout on the side of the monster away from the player, fanning
+	 * out so they don't overlap.
+	 */
+	#getSproutAngle(sprite: Phaser.GameObjects.Sprite, index: number): number {
+		const spread = [0, -50, 50];
+		const center = isDynamicSprite(sprite)
+			? sprite.body.center
+			: { x: sprite.x, y: sprite.y };
+		const player = getPlayerOrThrow().body.center;
+		const awayFromPlayer = Phaser.Math.Angle.BetweenPoints(player, center);
+		return awayFromPlayer + Phaser.Math.DegToRad(spread[index % spread.length]);
+	}
+
+	#finishIfDone(goToNextState: BehaviorCompleteCallback): void {
+		if (this.#finished) {
+			return;
+		}
+		if (this.#launched < this.#count || this.#seeds.length > 0) {
+			return;
+		}
+		this.#finished = true;
+		this.#scene?.sound.stopByKey("fire-loop");
+		goToNextState();
+	}
+}
+
+class Seed extends Phaser.Physics.Arcade.Sprite {
+	#monster: Phaser.GameObjects.Sprite;
+	#speed: number;
+	#onDone: (result: SeedResult) => void;
+	#state:
+		"sprouting" | "seeking" | "windup" | "dashing" | "returning" | "done" =
+		"sprouting";
+	#sproutAngle: number;
+	#seekTime = 0;
+	#dashStart = new Phaser.Math.Vector2();
+	#baseScale = { x: 1, y: 1 };
+	#timers: Phaser.Time.TimerEvent[] = [];
+	#colliders: Phaser.Physics.Arcade.Collider[] = [];
+	#onLeavingRoom = () => this.destroy();
+
+	// Seeks the player for this long before giving up and wilting.
+	static maxSeekTime = 7000;
+	// How far from the monster a seed pops out to, and how long it hovers
+	// there before chasing the player. It can't hurt or be hit until then.
+	static sproutDistance = 32;
+	static sproutTime = 300;
+	static hoverTime = 400;
+	static windupDistance = 50;
+	static windupTime = 800;
+	static dashSpeed = 200;
+	static dashDistance = 100;
+	static returnSpeed = 260;
+
+	constructor(
+		scene: Phaser.Scene,
+		monster: Phaser.GameObjects.Sprite,
+		options: {
+			speed: number;
+			sproutAngle: number;
+			onDone: (result: SeedResult) => void;
+		}
+	) {
+		const start = isDynamicSprite(monster)
+			? monster.body.center
+			: { x: monster.x, y: monster.y };
+		super(scene, start.x, start.y, "green-ball", 0);
+		this.#monster = monster;
+		this.#speed = options.speed;
+		this.#onDone = options.onDone;
+		this.#sproutAngle = options.sproutAngle;
+		this.addToDisplayList();
+		this.addToUpdateList();
+		this.#init();
+	}
+
+	#init(): void {
+		this.scene.anims.create({
+			key: "green-ball",
+			frames: this.anims.generateFrameNumbers("green-ball"),
+			frameRate: 50,
+			showOnStart: true,
+			hideOnComplete: true,
+			yoyo: true,
+		});
+		this.scene.physics.add.existing(this);
+		this.setDepth(config.effectDepth);
+		this.anims.play({ key: "green-ball", repeat: -1 }, true);
+		if (!isDynamicSprite(this)) {
+			throw new Error("Could not create seed");
+		}
+		this.scene.sound.play("fire-loop");
+		this.setDisplaySize(this.body.width * 0.8, this.body.height * 0.8);
+		this.body.setSize(this.body.width * 0.5, this.body.height * 0.5);
+		this.#baseScale = { x: this.scaleX, y: this.scaleY };
+
+		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
+		this.#colliders.push(
+			this.scene.physics.add.overlap(playerDamageHitbox, this, () => {
+				if (!this.#isDangerous()) {
+					return;
+				}
+				MainEvents.emit(Events.EnemyHitPlayer, {
+					source: this.#monster,
+					damage: 1,
+				});
+				this.#finish("hit-player");
+			})
+		);
+
+		const sword = getPhysicsSpriteOrThrow("sword");
+		this.#colliders.push(
+			this.scene.physics.add.overlap(sword, this, () => {
+				if (!sword.data.get(DataKeys.SwordAttackActive)) {
+					return;
+				}
+				if (!this.#isDangerous()) {
+					return;
+				}
+				this.#reflect();
+			})
+		);
+
+		MainEvents.once(Events.LeavingRoom, this.#onLeavingRoom);
+		this.#sprout();
+	}
+
+	/**
+	 * Pop out of the monster to a spot beside it and hover there, so the seed
+	 * is clearly its own thing before it starts chasing the player.
+	 */
+	#sprout(): void {
+		const target = {
+			x: this.x + Math.cos(this.#sproutAngle) * Seed.sproutDistance,
+			y: this.y + Math.sin(this.#sproutAngle) * Seed.sproutDistance,
+		};
+		this.setScale(0);
+		this.scene.tweens.add({
+			targets: this,
+			x: target.x,
+			y: target.y,
+			scaleX: this.#baseScale.x,
+			scaleY: this.#baseScale.y,
+			duration: Seed.sproutTime,
+			ease: "Back.easeOut",
+		});
+		this.#timers.push(
+			this.scene.time.addEvent({
+				delay: Seed.sproutTime + Seed.hoverTime,
+				callback: () => {
+					if (this.#state === "sprouting") {
+						this.#state = "seeking";
+					}
+				},
+			})
+		);
+	}
+
+	preUpdate(time: number, delta: number): void {
+		super.preUpdate(time, delta);
+		if (!this.body || !isDynamicSprite(this)) {
+			return;
+		}
+		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
+		switch (this.#state) {
+			case "seeking":
+				this.#seekTime += delta;
+				if (this.#seekTime > Seed.maxSeekTime) {
+					this.wilt();
+					return;
+				}
+				this.scene.physics.moveToObject(this, playerDamageHitbox, this.#speed);
+				if (
+					Phaser.Math.Distance.BetweenPoints(
+						this.body.center,
+						playerDamageHitbox.body.center
+					) <= Seed.windupDistance
+				) {
+					this.#windUp();
+				}
+				return;
+			case "dashing":
+				if (
+					Phaser.Math.Distance.BetweenPoints(
+						this.body.center,
+						this.#dashStart
+					) >= Seed.dashDistance
+				) {
+					this.wilt();
+				}
+				return;
+			case "returning": {
+				const monster = this.#monster;
+				if (!monster.active || !monster.body) {
+					this.wilt();
+					return;
+				}
+				const target = isDynamicSprite(monster)
+					? monster.body.center
+					: { x: monster.x, y: monster.y };
+				this.scene.physics.moveTo(this, target.x, target.y, Seed.returnSpeed);
+				if (Phaser.Math.Distance.BetweenPoints(this.body.center, target) < 12) {
+					this.#hitMonster();
+				}
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Shrink away harmlessly.
+	 */
+	wilt(): void {
+		if (this.#state === "done" || !this.body || !isDynamicSprite(this)) {
+			return;
+		}
+		this.#state = "done";
+		this.#clearTimers();
+		this.body.stop();
+		this.body.enable = false;
+		this.setTint(0x6b5a2a);
+		this.scene.tweens.add({
+			targets: this,
+			alpha: 0,
+			scaleX: this.#baseScale.x * 0.3,
+			scaleY: this.#baseScale.y * 0.3,
+			duration: 300,
+			onComplete: () => this.#finish("wilted"),
+		});
+	}
+
+	destroy(fromScene?: boolean): void {
+		this.#clearTimers();
+		this.#colliders.forEach((collider) => collider.destroy());
+		this.#colliders = [];
+		MainEvents.off(Events.LeavingRoom, this.#onLeavingRoom);
+		this.scene?.tweens.killTweensOf(this);
+		super.destroy(fromScene);
+	}
+
+	#isDangerous(): boolean {
+		return (
+			this.#state === "seeking" ||
+			this.#state === "windup" ||
+			this.#state === "dashing"
+		);
+	}
+
+	/**
+	 * Stop and flash, aiming at where the player is now, then dash there.
+	 */
+	#windUp(): void {
+		if (!this.body || !isDynamicSprite(this)) {
+			return;
+		}
+		this.#state = "windup";
+		this.body.stop();
+		const target = getPlayerDamageHitboxOrThrow().body.center;
+		const direction = new Phaser.Math.Vector2(
+			target.x - this.body.center.x,
+			target.y - this.body.center.y
+		).normalize();
+
+		let isFlashOn = false;
+		this.#timers.push(
+			this.scene.time.addEvent({
+				delay: 70,
+				loop: true,
+				callback: () => {
+					isFlashOn = !isFlashOn;
+					if (isFlashOn) {
+						this.setTintFill(0xffffff);
+					} else {
+						this.clearTint();
+					}
+				},
+			})
+		);
+		this.scene.tweens.add({
+			targets: this,
+			scaleX: this.#baseScale.x * 1.3,
+			scaleY: this.#baseScale.y * 1.3,
+			duration: Seed.windupTime / 2,
+			yoyo: true,
+		});
+		this.#timers.push(
+			this.scene.time.addEvent({
+				delay: Seed.windupTime,
+				callback: () => this.#dash(direction),
+			})
+		);
+	}
+
+	#dash(direction: Phaser.Math.Vector2): void {
+		if (this.#state !== "windup" || !this.body || !isDynamicSprite(this)) {
+			return;
+		}
+		this.#clearTimers();
+		this.clearTint();
+		this.#state = "dashing";
+		this.#dashStart.set(this.body.center.x, this.body.center.y);
+		this.body.setVelocity(
+			direction.x * Seed.dashSpeed,
+			direction.y * Seed.dashSpeed
+		);
+	}
+
+	/**
+	 * Knocked back by the sword: fly back at the monster.
+	 */
+	#reflect(): void {
+		this.#state = "returning";
+		this.#clearTimers();
+		this.scene.tweens.killTweensOf(this);
+		this.setScale(this.#baseScale.x * 1.2, this.#baseScale.y * 1.2);
+		this.setTintFill(0xffffff);
+		this.scene.sound.play("hit");
+		this.#timers.push(
+			this.scene.time.addEvent({
+				delay: 80,
+				callback: () => this.setTint(0xfff27a),
+			})
+		);
+	}
+
+	#hitMonster(): void {
+		this.#state = "done";
+		const center = this.body?.center ?? { x: this.x, y: this.y };
+		this.scene.anims.create({
+			key: "fire-power",
+			frames: this.anims.generateFrameNumbers("fire-power"),
+			frameRate: 50,
+			showOnStart: true,
+			hideOnComplete: true,
+		});
+		const effect = this.scene.add.sprite(center.x, center.y, "fire-power", 0);
+		effect.setDepth(config.effectDepth);
+		effect.anims.play("fire-power", true);
+		effect.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+			effect.destroy();
+		});
+		this.scene.sound.play("rock-destroy");
+		this.scene.cameras.main.shake(200, 0.004);
+		this.#finish("reflected-hit");
+	}
+
+	#finish(result: SeedResult): void {
+		this.#state = "done";
+		this.#onDone(result);
+		this.destroy();
+	}
+
+	#clearTimers(): void {
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
 	}
 }
 

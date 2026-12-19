@@ -11,16 +11,38 @@ import {
 	WaitForActive,
 	Roar,
 	RandomlyWalk,
-	SeekingVine,
+	SeedVolley,
+	Shockwave,
+	Telegraph,
+	Tired,
 	SpawnEnemies,
 	TeleportToPlatform,
 } from "../lib/behaviors";
-import { act, loop, once, repeat, run, seq, tree } from "../lib/behaviorTree";
+import {
+	type Creator,
+	act,
+	check,
+	loop,
+	once,
+	parallel,
+	repeat,
+	run,
+	sel,
+	seq,
+	tree,
+	wait,
+} from "../lib/behaviorTree";
 import { Flower } from "./Flower";
 import { BaseMonster } from "./BaseMonster";
-import { getMap, getActiveRoom } from "../lib/components";
+import { getMap, getActiveRoom, getPlayerOrThrow } from "../lib/components";
 
-const vineSpeed = 90;
+const seedSpeed = 55;
+
+// Seeds are no threat to a player standing next to the boss, so it attacks
+// them another way (center to center).
+const closeRange = 64;
+
+const thornColor = 0x5aa02c;
 
 export class PlantBoss extends BaseMonster {
 	hitPoints: number = 64;
@@ -30,6 +52,7 @@ export class PlantBoss extends BaseMonster {
 	currentSide: "left" | "right" = "left";
 	monsters: BaseMonster[] = [];
 	#previousFlowerTiles: Phaser.Tilemaps.Tile[] = [];
+	#wasHitBySeed = false;
 
 	constructor(
 		scene: Phaser.Scene,
@@ -111,7 +134,13 @@ export class PlantBoss extends BaseMonster {
 					"intro",
 					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
 				),
-				repeat(3, act(SeekingVine, vineSpeed, 550)),
+				sel(
+					seq(
+						check(() => this.#isPlayerClose()),
+						this.#createThornBurst()
+					),
+					this.#createSeedVolley()
+				),
 				run(() => {
 					this.monsters.forEach((monster) => monster.silentKill());
 					this.monsters = [];
@@ -134,6 +163,79 @@ export class PlantBoss extends BaseMonster {
 					minWalkTime: 500,
 					maxWalkTime: 3000,
 				})
+			)
+		);
+	}
+
+	#isPlayerClose(): boolean {
+		if (!this.body) {
+			return false;
+		}
+		const player = getPlayerOrThrow();
+		return (
+			Phaser.Math.Distance.BetweenPoints(
+				this.body.center,
+				player.body.center
+			) <= closeRange
+		);
+	}
+
+	/**
+	 * The boss shakes and thorns burst out of the ground around it. The warning
+	 * outlines exactly how far they reach.
+	 */
+	#createThornBurst(): Creator {
+		const warnTime = 900;
+		return seq(
+			parallel(
+				act(Telegraph, {
+					duration: warnTime,
+					shake: 1,
+					dust: true,
+					flashColor: 0xffffff,
+				}),
+				act(Shockwave, {
+					radius: 48,
+					duration: 300,
+					color: thornColor,
+					warnTime,
+				})
+			),
+			wait(600)
+		);
+	}
+
+	/**
+	 * The boss crouches and flashes green, then seeds pop out of it and chase
+	 * the player, stop and flash, then dash. Hitting one with the sword sends
+	 * it back, and if it lands the boss is stunned long enough for the player
+	 * to grapple over and attack.
+	 */
+	#createSeedVolley(): Creator {
+		return seq(
+			act(Telegraph, {
+				duration: 700,
+				squash: 0.15,
+				flashColor: 0x7dff5a,
+				sound: "plant",
+			}),
+			act(SeedVolley, {
+				count: 3,
+				delayBetweenSeeds: 550,
+				speed: seedSpeed,
+				onReflectHit: () => {
+					this.#wasHitBySeed = true;
+				},
+			}),
+			sel(
+				seq(
+					check(() => this.#wasHitBySeed),
+					run(() => {
+						this.#wasHitBySeed = false;
+					}),
+					act(Tired, { duration: 2500, pushable: false, statusIcon: 0 })
+				),
+				run(() => {})
 			)
 		);
 	}
