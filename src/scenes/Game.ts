@@ -3252,16 +3252,18 @@ export class Game extends Scene {
 	#updatePlayerDamageHitBox() {
 		const playerDamageHitbox = getPhysicsSpriteOrThrow("playerDamageHitbox");
 		const player = getPlayerOrThrow();
-		
+
 		playerDamageHitbox.body.setSize(
 			config.playerDamageHitBoxWidth,
 			config.playerDamageHitBoxHeight
 		);
-		
+
 		// Position damage hitbox centered on player
 		playerDamageHitbox.setPosition(
 			player.body.center.x,
-			player.body.center.y + config.playerDamageHitBoxOffsetY - config.playerHitBoxOffsetY
+			player.body.center.y +
+				config.playerDamageHitBoxOffsetY -
+				config.playerHitBoxOffsetY
 		);
 	}
 

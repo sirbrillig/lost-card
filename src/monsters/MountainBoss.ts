@@ -16,6 +16,8 @@ import {
 	Tired,
 	Burrow,
 	RockBallRing,
+	FollowPlayer,
+	Shockwave,
 } from "../lib/behaviors";
 import {
 	type Creator,
@@ -33,9 +35,20 @@ import {
 	tree,
 	wait,
 } from "../lib/behaviorTree";
+import { getPlayerOrThrow } from "../lib/components";
 import { DataKeys, Events } from "../lib/shared";
 import { BaseMonster } from "./BaseMonster";
 import { MountainMonster } from "./MountainMonster";
+
+// Phase two attacks are picked by how far away the player is (center to
+// center). Within close range the boss punishes the player for standing next
+// to it; beyond it the boss closes the gap.
+const closeRange = 64;
+
+// Every landing and charge crash sends out a shockwave this far from the
+// boss's center.
+const shockwaveRadius = 45;
+const shockwaveDuration = 250;
 
 interface ChargeOptions {
 	enraged?: boolean;
@@ -43,7 +56,7 @@ interface ChargeOptions {
 }
 
 export class MountainBoss extends BaseMonster {
-	hitPoints: number = 85;
+	hitPoints: number = 100;
 	isBoss = true;
 	enemyManager: EnemyManager;
 	#isEnraged = false;
@@ -117,6 +130,24 @@ export class MountainBoss extends BaseMonster {
 			frameRate: 10,
 			repeat: -1,
 		});
+		this.anims.create({
+			key: "up",
+			frames: this.anims.generateFrameNumbers("bosses1", {
+				start: 84,
+				end: 86,
+			}),
+			frameRate: 10,
+			repeat: -1,
+		});
+		this.anims.create({
+			key: "down",
+			frames: this.anims.generateFrameNumbers("bosses1", {
+				start: 48,
+				end: 50,
+			}),
+			frameRate: 10,
+			repeat: -1,
+		});
 	}
 
 	constructNewBehaviorFor(state: string) {
@@ -162,14 +193,14 @@ export class MountainBoss extends BaseMonster {
 				maxSpawnedEnemies: 3,
 				createMonster: () => this.#createMinion(),
 			}),
-			act(LeftRightMarch, { speed: 80 }),
+			act(LeftRightMarch, { speed: 80, pace: true }),
 			this.#createPhaseOneAttacks()
 		);
 	}
 
 	/**
 	 * At half health the boss clears the minions, roars, turns red, and brings
-	 * down the ceiling. From then on it hits harder.
+	 * down the ceiling around it. From then on it hits harder.
 	 */
 	#createEnrage(): Creator {
 		return seq(
@@ -183,29 +214,61 @@ export class MountainBoss extends BaseMonster {
 				this.data.set(DataKeys.EnemyTouchDamage, 2);
 			}),
 			act(Roar),
+			// The roar stuns the player so give them a moment to get moving.
+			wait(400),
 			act(ThrowRocks, {
-				speed: 400,
-				rockCount: 5,
+				speed: 550,
+				rockCount: 6,
 				delayBeforeEnd: 400,
-				delayBetweenRocks: 200,
+				delayBetweenRocks: 100,
+				aroundMonster: { minRadius: 40, maxRadius: 120 },
 			})
 		);
 	}
 
 	/**
-	 * Phase two is a duel: no minions, a faster march, and attacks picked at
-	 * random (never opening with the same one twice in a row).
+	 * Phase two is a duel: no minions, and attacks picked at random (never
+	 * opening with the same one twice in a row) based on where the player is.
+	 * The boss walks toward the player first, so backing off buys time to heal
+	 * while staying close keeps the pressure on.
 	 */
 	#createPhaseTwoCycle(): Creator {
 		return seq(
-			act(LeftRightMarch, { speed: 110, minWalkTime: 400, maxWalkTime: 1200 }),
-			random(
-				{ avoidRepeatKey: "phase-two-attack" },
-				this.#createShockwaveLeaps(),
-				this.#createDoubleCharge(),
-				this.#createBurrowAttack(),
-				this.#createRockRainLeap()
+			act(FollowPlayer, {
+				speed: 60,
+				followTime: 1500,
+				stopWhenCloseDistance: closeRange,
+				walkSound: "enemy-walk",
+			}),
+			sel(
+				seq(
+					check(() => this.#isPlayerClose()),
+					random(
+						{ avoidRepeatKey: "phase-two-close-attack" },
+						this.#createStompRing(),
+						this.#createStompRockFall()
+					)
+				),
+				random(
+					{ avoidRepeatKey: "phase-two-far-attack" },
+					this.#createShockwaveLeaps(),
+					this.#createDoubleCharge(),
+					this.#createBurrowAttack()
+				)
 			)
+		);
+	}
+
+	#isPlayerClose(): boolean {
+		if (!this.body) {
+			return false;
+		}
+		const player = getPlayerOrThrow();
+		return (
+			Phaser.Math.Distance.BetweenPoints(
+				this.body.center,
+				player.body.center
+			) <= closeRange
 		);
 	}
 
@@ -236,12 +299,13 @@ export class MountainBoss extends BaseMonster {
 		const leap = (angleOffset: number) =>
 			seq(
 				act(Telegraph, { duration: 400, squash: 0.15, flashColor: 0xffffff }),
-				act(Leap, { shakeOnLand: true }),
+				this.#createLeap({ shakeOnLand: true }),
 				act(RockBallRing, {
 					count: ringSize,
 					speed: 90,
 					angleOffset,
-					postAttackTime: 300,
+					postAttackTime: 800,
+					ignoreInteriorWalls: true,
 				})
 			);
 		return seq(leap(0), leap(180 / ringSize));
@@ -272,41 +336,96 @@ export class MountainBoss extends BaseMonster {
 			}),
 			act(Burrow, { travelTime: 900, postAttackTime: 700, rumble: true }),
 			act(ShakeCamera, { duration: 400 }),
-			act(RockBallRing, { count: 10, speed: 80 }),
+			act(RockBallRing, { count: 10, speed: 80, ignoreInteriorWalls: true }),
 			act(Tired, { duration: 1000 })
 		);
 	}
 
 	/**
-	 * Rocks fall on the player while the boss winds up and leaps at them.
+	 * A quick in-place stomp (the phase one rock attack's cue). Both close
+	 * attacks start with it so it reads as "get away from the boss".
 	 */
-	#createRockRainLeap(): Creator {
-		return parallel(
+	#createStomp(): Creator {
+		return seq(
+			act(Telegraph, { duration: 400, squash: 0.2, flashColor: 0xffffff }),
+			this.#createLeap({
+				jumpTime: 500,
+				jumpHeight: 40,
+				shakeOnLand: true,
+				inPlace: true,
+			})
+		);
+	}
+
+	#createShockwave(): Creator {
+		return act(Shockwave, {
+			radius: shockwaveRadius,
+			duration: shockwaveDuration,
+		});
+	}
+
+	/**
+	 * Leap and send out a shockwave on landing, so standing right next to the
+	 * boss is never safe for long. `pauseAfter` is how long to wait after
+	 * landing (including the shockwave) before moving on.
+	 */
+	#createLeap(
+		options: Omit<
+			NonNullable<ConstructorParameters<typeof Leap>[1]>,
+			"postAttackTime"
+		>,
+		pauseAfter = 0
+	): Creator {
+		const landing = seq(act(Leap, options), this.#createShockwave());
+		const remainingPause = pauseAfter - shockwaveDuration;
+		return remainingPause > 0 ? seq(landing, wait(remainingPause)) : landing;
+	}
+
+	/**
+	 * Stomp and send out a ring of rocks.
+	 */
+	#createStompRing(): Creator {
+		return seq(
+			this.#createStomp(),
+			act(RockBallRing, {
+				count: 10,
+				speed: 90,
+				postAttackTime: 600,
+				ignoreInteriorWalls: true,
+			})
+		);
+	}
+
+	/**
+	 * Stomp and shake rocks loose from the ceiling around the boss. Staying
+	 * close to get hits in means dodging the shadows.
+	 */
+	#createStompRockFall(): Creator {
+		return seq(
+			this.#createStomp(),
 			act(ThrowRocks, {
-				speed: 400,
-				rockCount: 4,
-				delayBeforeEnd: 200,
-				delayBetweenRocks: 350,
+				speed: 500,
+				rockCount: 5,
+				delayBeforeEnd: 600,
+				delayBetweenRocks: 50,
 				animate: false,
-			}),
-			seq(
-				wait(500),
-				act(Telegraph, { duration: 400, squash: 0.15, flashColor: 0xffffff }),
-				act(Leap, { shakeOnLand: true, postAttackTime: 300 })
-			)
+				aroundMonster: { minRadius: 32, maxRadius: 56 },
+			})
 		);
 	}
 
 	#createRockAttack(): Creator {
 		return seq(
 			act(PowerUp, { scale: 3, chargeTime: 800 }),
-			act(Leap, {
-				jumpTime: 800,
-				jumpHeight: 40,
-				shakeOnLand: true,
-				postAttackTime: 800,
-				inPlace: true,
-			}),
+			this.#createLeap(
+				{
+					jumpTime: 800,
+					jumpHeight: 40,
+					shakeOnLand: true,
+					inPlace: true,
+				},
+				800
+			),
 			act(ThrowRocks, {
 				speed: 500,
 				rockCount: 4,
@@ -317,7 +436,7 @@ export class MountainBoss extends BaseMonster {
 	}
 
 	#createLeapAttack(): Creator {
-		return repeat(3, act(Leap, { shakeOnLand: true, postAttackTime: 700 }));
+		return repeat(3, this.#createLeap({ shakeOnLand: true }, 700));
 	}
 
 	/**
@@ -333,7 +452,7 @@ export class MountainBoss extends BaseMonster {
 		return sel(
 			chargeIfClear,
 			seq(
-				act(Leap, { shakeOnLand: true, postAttackTime: 400 }),
+				this.#createLeap({ shakeOnLand: true }, 400),
 				sel(chargeIfClear, wait(400))
 			)
 		);
@@ -351,7 +470,7 @@ export class MountainBoss extends BaseMonster {
 		return seq(
 			act(BackAway, { speed: 30, duration: 400 }),
 			act(Telegraph, {
-				duration: options?.enraged ? 500 : 700,
+				duration: options?.enraged ? 700 : 900,
 				shake: 1,
 				flashColor: chargeColor,
 				dust: true,
@@ -361,7 +480,7 @@ export class MountainBoss extends BaseMonster {
 				fromCenter: true,
 				minLength: 300,
 				color: chargeColor,
-				postAttackTime: 750,
+				postAttackTime: 900,
 				onTarget: (aimedAt) => {
 					target = aimedAt;
 				},
@@ -377,7 +496,10 @@ export class MountainBoss extends BaseMonster {
 						// Charge where the laser aimed.
 						targetPosition: () => target,
 					}),
-					act(ShakeCamera, { duration: 500 }),
+					parallel(
+						act(ShakeCamera, { duration: 500 }),
+						this.#createShockwave()
+					),
 					options?.quickRecovery ? wait(300) : this.#createCrashRecovery()
 				),
 				// Never hit a wall.
@@ -387,17 +509,19 @@ export class MountainBoss extends BaseMonster {
 	}
 
 	/**
-	 * Tired after crashing, while the crash shakes rocks loose from the ceiling.
+	 * Tired after crashing, while the crash shakes rocks loose from the ceiling
+	 * around the boss.
 	 */
 	#createCrashRecovery(): Creator {
 		return parallel(
-			act(Tired, { duration: 1300 }),
+			act(Tired, { duration: 1400 }),
 			act(ThrowRocks, {
 				speed: 400,
 				rockCount: 2,
 				delayBeforeEnd: 200,
 				delayBetweenRocks: 300,
 				animate: false,
+				aroundMonster: { minRadius: 32, maxRadius: 64 },
 			})
 		);
 	}

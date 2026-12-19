@@ -2850,6 +2850,103 @@ export class FireBeam implements Behavior {
 	}
 }
 
+/**
+ * A ring that spreads along the ground from the monster and hurts the player
+ * once as it passes. Ends when the ring reaches full size.
+ */
+export class Shockwave implements Behavior {
+	name: string;
+	#radius = 48;
+	#duration = 250;
+	#color = 0xc8a070;
+	#damage = 1;
+	#effect: Phaser.GameObjects.Graphics | undefined;
+	#tween: Phaser.Tweens.Tween | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			// How far the ring reaches from the monster's center.
+			radius?: number;
+			duration?: number;
+			color?: number;
+			damage?: number;
+		}
+	) {
+		this.name = name;
+		this.#radius = config?.radius ?? this.#radius;
+		this.#duration = config?.duration ?? this.#duration;
+		this.#color = config?.color ?? this.#color;
+		this.#damage = config?.damage ?? this.#damage;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		const center = { x: sprite.body.center.x, y: sprite.body.center.y };
+		const effect = sprite.scene.add.graphics();
+		// On the ground, under the player and monsters.
+		effect.setDepth(config.playerDepth - 1);
+		this.#effect = effect;
+
+		let hasHitPlayer = false;
+		this.#tween = sprite.scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: this.#duration,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				const radius = this.#radius * Phaser.Math.Easing.Cubic.Out(progress);
+				effect.clear();
+				effect.fillStyle(this.#color, 0.25 * (1 - progress));
+				effect.fillCircle(center.x, center.y, radius);
+				effect.lineStyle(3, this.#color, 1 - progress * 0.6);
+				effect.strokeCircle(center.x, center.y, radius);
+
+				if (hasHitPlayer) {
+					return;
+				}
+				const hitbox = getPlayerDamageHitboxOrThrow();
+				const distance = Phaser.Math.Distance.BetweenPoints(
+					center,
+					hitbox.body.center
+				);
+				const hitboxSize = Math.max(
+					hitbox.body.halfWidth,
+					hitbox.body.halfHeight
+				);
+				if (distance <= radius + hitboxSize) {
+					hasHitPlayer = true;
+					MainEvents.emit(Events.EnemyHitPlayer, {
+						source: sprite,
+						damage: this.#damage,
+					});
+				}
+			},
+			onComplete: () => {
+				this.#tween = undefined;
+				this.#removeEffect();
+				goToNextState();
+			},
+		});
+	}
+
+	#removeEffect() {
+		this.#effect?.destroy();
+		this.#effect = undefined;
+	}
+
+	cleanUp(): void {
+		this.#tween?.remove();
+		this.#tween = undefined;
+		this.#removeEffect();
+	}
+}
+
 export class LaserSight implements Behavior {
 	#speed = 50;
 	#postAttackTime = 1000;
@@ -3107,11 +3204,35 @@ export class BlackOrbAttack implements Behavior {
 	}
 }
 
+/**
+ * True if the tile is in the outermost row or column of tiles in the room.
+ */
+function isTileOnRoomEdge(
+	tile: Phaser.Tilemaps.Tile,
+	room: Phaser.Types.Tilemaps.TiledObject
+): boolean {
+	if (
+		room.x === undefined ||
+		room.y === undefined ||
+		room.width === undefined ||
+		room.height === undefined
+	) {
+		return true;
+	}
+	return (
+		tile.getLeft() < room.x + tile.width ||
+		tile.getRight() > room.x + room.width - tile.width ||
+		tile.getTop() < room.y + tile.height ||
+		tile.getBottom() > room.y + room.height - tile.height
+	);
+}
+
 export class RangedRockBall implements Behavior {
 	#speed = 160;
 	#postAttackTime = 2200;
 	#maxLifetime = 10000;
 	#hitsWalls = true;
+	#ignoreInteriorWalls = false;
 	#forceDirectionDegree: number | undefined = undefined;
 	#colorTint: number | undefined;
 	name: string;
@@ -3122,6 +3243,11 @@ export class RangedRockBall implements Behavior {
 			speed?: number;
 			postAttackTime?: number;
 			hitsWalls?: boolean;
+			/**
+			 * Only break on walls at the edge of the room, passing over any inside
+			 * it (eg: a ledge) so the player can't hide behind them.
+			 */
+			ignoreInteriorWalls?: boolean;
 			forceDirectionDegree?: number;
 			colorTint?: number;
 		}
@@ -3130,6 +3256,8 @@ export class RangedRockBall implements Behavior {
 		this.#speed = config?.speed ?? this.#speed;
 		this.#postAttackTime = config?.postAttackTime ?? this.#postAttackTime;
 		this.#hitsWalls = config?.hitsWalls ?? this.#hitsWalls;
+		this.#ignoreInteriorWalls =
+			config?.ignoreInteriorWalls ?? this.#ignoreInteriorWalls;
 		this.#forceDirectionDegree = config?.forceDirectionDegree;
 		this.#colorTint = config?.colorTint;
 	}
@@ -3207,12 +3335,27 @@ export class RangedRockBall implements Behavior {
 			if (!stuffLayer) {
 				throw new Error("Could not find stuff layer for RangedRockBall");
 			}
-			sprite.scene.physics.add.collider(effect, stuffLayer.tilemapLayer, () => {
-				onDestroy();
-			});
-			sprite.scene.physics.add.collider(effect, landLayer.tilemapLayer, () => {
-				onDestroy();
-			});
+			const room = this.#ignoreInteriorWalls ? getActiveRoom() : undefined;
+			const shouldHitTile = (_: unknown, tile: unknown) =>
+				!room ||
+				!(tile instanceof Phaser.Tilemaps.Tile) ||
+				isTileOnRoomEdge(tile, room);
+			sprite.scene.physics.add.collider(
+				effect,
+				stuffLayer.tilemapLayer,
+				() => {
+					onDestroy();
+				},
+				shouldHitTile
+			);
+			sprite.scene.physics.add.collider(
+				effect,
+				landLayer.tilemapLayer,
+				() => {
+					onDestroy();
+				},
+				shouldHitTile
+			);
 		}
 
 		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
@@ -3327,6 +3470,7 @@ export class RockBallRing implements Behavior {
 	#postAttackTime = 600;
 	#count: number = 8;
 	#angleOffset: number = 0;
+	#ignoreInteriorWalls = false;
 	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
 
@@ -3337,9 +3481,13 @@ export class RockBallRing implements Behavior {
 			postAttackTime?: number;
 			count?: number;
 			angleOffset?: number;
+			// See `RangedRockBall`.
+			ignoreInteriorWalls?: boolean;
 		}
 	) {
 		this.name = name;
+		this.#ignoreInteriorWalls =
+			config?.ignoreInteriorWalls ?? this.#ignoreInteriorWalls;
 		this.#speed = config?.speed ?? this.#speed;
 		this.#postAttackTime = config?.postAttackTime ?? this.#postAttackTime;
 		this.#count = config?.count ?? this.#count;
@@ -3355,6 +3503,7 @@ export class RockBallRing implements Behavior {
 				speed: this.#speed,
 				postAttackTime: 0,
 				forceDirectionDegree: this.#angleOffset + (360 / this.#count) * i,
+				ignoreInteriorWalls: this.#ignoreInteriorWalls,
 			}).init(sprite, () => {});
 		}
 		this.#timer = sprite.scene.time.addEvent({
