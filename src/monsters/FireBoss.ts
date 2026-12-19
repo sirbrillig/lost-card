@@ -1,4 +1,4 @@
-import { DataKeys, ObjectWithXandY } from "../lib/shared";
+import { DataKeys } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
 	WaitForActive,
@@ -8,14 +8,25 @@ import {
 	FireBallRing,
 	Leap,
 } from "../lib/behaviors";
+import {
+	type Creator,
+	act,
+	cycle,
+	loop,
+	once,
+	run,
+	seq,
+	tree,
+} from "../lib/behaviorTree";
 import { BaseMonster } from "./BaseMonster";
 
 export class FireBoss extends BaseMonster {
 	hitPoints: number = 80;
 	primaryColor = 0xb80000;
 	isBoss = true;
-	#regularAttackCounter: number = 0;
-	#originalPosition: ObjectWithXandY;
+	// Where to leap back to after leaping at the player. Leap keeps a reference
+	// to this so it is updated in place.
+	#homePosition = { x: 0, y: 0 };
 
 	constructor(
 		scene: Phaser.Scene,
@@ -33,10 +44,11 @@ export class FireBoss extends BaseMonster {
 		this.setOffset(this.body.offset.x, this.body.offset.y + 10);
 		this.setOrigin(0.5, 0.75);
 		this.data.set(DataKeys.Freezable, false);
+		this.data.set(DataKeys.EnemyTouchDamage, 1);
 	}
 
 	getInitialState() {
-		return "initial";
+		return "main";
 	}
 
 	initSprites() {
@@ -89,57 +101,49 @@ export class FireBoss extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		this.data.set(DataKeys.EnemyTouchDamage, 1);
-		const isBloodied = this.hitPoints < 5;
-		const fireSpeed = isBloodied ? 200 : 180;
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state);
-			case "roar1":
-				this.nextState = "walk";
-				return new Roar(state);
-			case "walk":
-				this.nextState = this.#regularAttackCounter >= 3 ? "leap" : "attack";
-				return new RandomlyWalk(state, {
-					speed: 60,
-					minWalkTime: 2000,
-					maxWalkTime: 5000,
-				});
-			case "attack":
-				this.#regularAttackCounter++;
-				this.nextState = "walk";
-				return new RangedFireBall(state, {
-					speed: fireSpeed,
-					postAttackTime: 350,
-					count: 5,
-				});
-			case "leap":
-				this.#originalPosition = { x: this.x, y: this.y };
-				this.#regularAttackCounter = 0;
-				this.data.set(DataKeys.EnemyTouchDamage, 2);
-				this.nextState = "fireRing";
-				return new Leap(state, { shakeOnLand: true });
-			case "fireRing":
-				this.nextState = "leapBack";
-				return new FireBallRing(state, {
-					speed: 70,
-					postAttackTime: 2400,
-					count: 14,
-				});
-			case "leapBack":
-				this.nextState = "walk";
-				return new Leap(state, {
-					targetPosition: this.#originalPosition,
-					shakeOnLand: true,
-				});
-		}
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
+				),
+				act(RandomlyWalk, { speed: 60, minWalkTime: 2000, maxWalkTime: 5000 }),
+				cycle(
+					this.#createVolley(),
+					this.#createVolley(),
+					this.#createVolley(),
+					this.#createLeapAttack()
+				)
+			)
+		);
 	}
 
-	isHittable(): boolean {
-		return (
-			this.getCurrentState() !== "initial" &&
-			!this.getCurrentState()?.includes("roar")
+	#createVolley(): Creator {
+		return () =>
+			new RangedFireBall("volley", {
+				speed: this.hitPoints < 5 ? 200 : 180,
+				postAttackTime: 350,
+				count: 5,
+			});
+	}
+
+	/**
+	 * Leap onto the player, blast a ring of fire, then leap back home.
+	 */
+	#createLeapAttack(): Creator {
+		return seq(
+			run(() => {
+				this.#homePosition.x = this.x;
+				this.#homePosition.y = this.y;
+				this.data.set(DataKeys.EnemyTouchDamage, 2);
+			}),
+			act(Leap, { shakeOnLand: true }),
+			act(FireBallRing, { speed: 70, postAttackTime: 2400, count: 14 }),
+			act(Leap, { targetPosition: this.#homePosition, shakeOnLand: true }),
+			run(() => {
+				this.data.set(DataKeys.EnemyTouchDamage, 1);
+			})
 		);
 	}
 }
