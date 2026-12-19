@@ -427,7 +427,10 @@ export class Burrow implements Behavior {
 	#travelTime = 600;
 	#rumble: boolean = false;
 	#hitsOnAppear: boolean = false;
-	#targetPosition: { x: number; y: number } | undefined = undefined;
+	#targetPosition:
+		| { x: number; y: number }
+		| (() => { x: number; y: number } | undefined)
+		| undefined = undefined;
 	#dustEmitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined;
 	name: string;
 
@@ -443,7 +446,9 @@ export class Burrow implements Behavior {
 			// while waiting so the player can see where it will appear.
 			rumble?: boolean;
 			hitsOnAppear?: boolean;
-			targetPosition?: { x: number; y: number };
+			// A function is called when the burrow starts.
+			targetPosition?:
+				{ x: number; y: number } | (() => { x: number; y: number } | undefined);
 		}
 	) {
 		this.name = name;
@@ -464,7 +469,9 @@ export class Burrow implements Behavior {
 		}
 
 		const player = getPlayerOrThrow();
-		const target = this.#targetPosition ?? {
+		const target = (typeof this.#targetPosition === "function"
+			? this.#targetPosition()
+			: this.#targetPosition) ?? {
 			x: player.x,
 			y: player.y,
 		};
@@ -2860,6 +2867,7 @@ export class Shockwave implements Behavior {
 	#duration = 250;
 	#color = 0xc8a070;
 	#damage = 1;
+	#warnTime = 0;
 	#effect: Phaser.GameObjects.Graphics | undefined;
 	#tween: Phaser.Tweens.Tween | undefined;
 
@@ -2871,6 +2879,9 @@ export class Shockwave implements Behavior {
 			duration?: number;
 			color?: number;
 			damage?: number;
+			// Outline the area the ring will cover for this long first, so the
+			// player knows how far to go.
+			warnTime?: number;
 		}
 	) {
 		this.name = name;
@@ -2878,6 +2889,7 @@ export class Shockwave implements Behavior {
 		this.#duration = config?.duration ?? this.#duration;
 		this.#color = config?.color ?? this.#color;
 		this.#damage = config?.damage ?? this.#damage;
+		this.#warnTime = config?.warnTime ?? this.#warnTime;
 	}
 
 	init(
@@ -2887,12 +2899,41 @@ export class Shockwave implements Behavior {
 		if (!isDynamicSprite(sprite)) {
 			throw new Error("Could not update monster");
 		}
-		const center = { x: sprite.body.center.x, y: sprite.body.center.y };
 		const effect = sprite.scene.add.graphics();
 		// On the ground, under the player and monsters.
 		effect.setDepth(config.playerDepth - 1);
 		this.#effect = effect;
+		if (this.#warnTime <= 0) {
+			this.#blast(sprite, effect, goToNextState);
+			return;
+		}
+		this.#tween = sprite.scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: this.#warnTime,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				// Pulse faster as the blast nears.
+				const pulse = 0.5 + 0.5 * Math.sin(progress * progress * Math.PI * 12);
+				const { x, y } = sprite.body.center;
+				effect.clear();
+				effect.fillStyle(this.#color, 0.08 + 0.12 * progress);
+				effect.fillCircle(x, y, this.#radius);
+				effect.lineStyle(1, this.#color, 0.4 + 0.6 * pulse);
+				effect.strokeCircle(x, y, this.#radius);
+			},
+			onComplete: () => {
+				this.#blast(sprite, effect, goToNextState);
+			},
+		});
+	}
 
+	#blast(
+		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
+		effect: Phaser.GameObjects.Graphics,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		const center = { x: sprite.body.center.x, y: sprite.body.center.y };
 		let hasHitPlayer = false;
 		this.#tween = sprite.scene.tweens.addCounter({
 			from: 0,
@@ -2955,6 +2996,7 @@ export class LaserSight implements Behavior {
 	#color = 0xff0000;
 	#isHidden = true;
 	#fromCenter = false;
+	#angleOffset = 0;
 	#onTarget: undefined | ((target: { x: number; y: number }) => void);
 	#effect: Phaser.GameObjects.Graphics | undefined;
 	#effectTween: Phaser.Tweens.Tween | undefined;
@@ -2983,6 +3025,8 @@ export class LaserSight implements Behavior {
 			// Aim from the center of the sprite to the center of the player rather
 			// than from corner to corner. Better for large sprites.
 			fromCenter?: boolean;
+			// Aim this many degrees away from the player (eg: for a spread).
+			angleOffset?: number;
 			onTarget: undefined | ((target: { x: number; y: number }) => void);
 		}
 	) {
@@ -2994,6 +3038,7 @@ export class LaserSight implements Behavior {
 		this.#maxLength = options?.maxLength ?? this.#maxLength;
 		this.#minLength = options?.minLength ?? this.#minLength;
 		this.#fromCenter = options?.fromCenter ?? this.#fromCenter;
+		this.#angleOffset = options?.angleOffset ?? this.#angleOffset;
 		this.#onTarget = options?.onTarget;
 	}
 
@@ -3011,9 +3056,15 @@ export class LaserSight implements Behavior {
 		const start = this.#fromCenter
 			? { x: sprite.body.center.x, y: sprite.body.center.y }
 			: { x: sprite.body.x, y: sprite.body.y };
-		const originalTarget = this.#fromCenter
+		const playerTarget = this.#fromCenter
 			? { x: player.body.center.x, y: player.body.center.y }
 			: { x: player.body.x, y: player.body.y };
+		const originalTarget = Phaser.Math.RotateAround(
+			{ ...playerTarget },
+			start.x,
+			start.y,
+			Phaser.Math.DegToRad(this.#angleOffset)
+		);
 		const target = getLimitedEndPoint({
 			startX: start.x,
 			startY: start.y,
@@ -3235,6 +3286,7 @@ export class RangedRockBall implements Behavior {
 	#ignoreInteriorWalls = false;
 	#forceDirectionDegree: number | undefined = undefined;
 	#colorTint: number | undefined;
+	#appearance: "rock" | "ice" = "rock";
 	name: string;
 
 	constructor(
@@ -3250,6 +3302,8 @@ export class RangedRockBall implements Behavior {
 			ignoreInteriorWalls?: boolean;
 			forceDirectionDegree?: number;
 			colorTint?: number;
+			// "ice" is a glowing ice shard that bursts instead of a rock.
+			appearance?: "rock" | "ice";
 		}
 	) {
 		this.name = name;
@@ -3260,6 +3314,7 @@ export class RangedRockBall implements Behavior {
 			config?.ignoreInteriorWalls ?? this.#ignoreInteriorWalls;
 		this.#forceDirectionDegree = config?.forceDirectionDegree;
 		this.#colorTint = config?.colorTint;
+		this.#appearance = config?.appearance ?? this.#appearance;
 	}
 
 	init(
@@ -3270,19 +3325,36 @@ export class RangedRockBall implements Behavior {
 			throw new Error("Could not update monster");
 		}
 
-		const effect = sprite.scene.add.sprite(
-			sprite.body.center.x,
-			sprite.body.center.y,
-			"dungeon_tiles_sprites",
-			865
-		);
+		const isIce = this.#appearance === "ice";
+		const effect = isIce
+			? sprite.scene.add.sprite(
+					sprite.body.center.x,
+					sprite.body.center.y,
+					"ice_ball",
+					3
+				)
+			: sprite.scene.add.sprite(
+					sprite.body.center.x,
+					sprite.body.center.y,
+					"dungeon_tiles_sprites",
+					865
+				);
 		sprite.scene.physics.add.existing(effect);
 		effect.setDepth(config.effectDepth);
 		if (!isDynamicSprite(effect)) {
 			throw new Error("Could not update rock ball");
 		}
-		effect.setDisplaySize(effect.body.width * 0.8, effect.body.height * 0.8);
-		effect.body.setSize(effect.body.width * 0.5, effect.body.height * 0.5);
+		if (isIce) {
+			createIceShardAnimations(sprite.scene);
+			// The ice frames are twice the size of the rock tile, so halve them to
+			// end up with about the same size sprite and hitbox.
+			effect.setScale(0.5);
+			effect.body.setSize(13, 13);
+			effect.anims.play("ice-shard", true);
+		} else {
+			effect.setDisplaySize(effect.body.width * 0.8, effect.body.height * 0.8);
+			effect.body.setSize(effect.body.width * 0.5, effect.body.height * 0.5);
+		}
 		if (this.#colorTint) {
 			effect.setTint(this.#colorTint);
 		}
@@ -3312,13 +3384,17 @@ export class RangedRockBall implements Behavior {
 				return;
 			}
 			isDestroyed = true;
-			sprite.scene?.sound.play("rock-destroy", {
+			sprite.scene?.sound.play(isIce ? "freeze" : "rock-destroy", {
 				loop: false,
-				volume: 0.5,
+				volume: isIce ? 0.3 : 0.5,
 			});
 			effect.body.stop();
-			effect.setOrigin(0.6, 0.5);
-			effect.anims?.play("explode", true);
+			if (isIce) {
+				effect.anims?.play("ice-shard-break", true);
+			} else {
+				effect.setOrigin(0.6, 0.5);
+				effect.anims?.play("explode", true);
+			}
 			sprite.scene?.cameras.main.shake(200, 0.004);
 			vibrate(sprite.scene, 1, 200);
 			effect.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
@@ -3382,6 +3458,31 @@ export class RangedRockBall implements Behavior {
 			callback: () => {
 				goToNextState();
 			},
+		});
+	}
+}
+
+function createIceShardAnimations(scene: Phaser.Scene) {
+	if (!scene.anims.exists("ice-shard")) {
+		scene.anims.create({
+			key: "ice-shard",
+			// The solid ball frames, pulsing.
+			frames: scene.anims.generateFrameNumbers("ice_ball", {
+				frames: [2, 3, 4, 3],
+			}),
+			frameRate: 12,
+			repeat: -1,
+		});
+	}
+	if (!scene.anims.exists("ice-shard-break")) {
+		scene.anims.create({
+			key: "ice-shard-break",
+			// The ring frames, breaking apart.
+			frames: scene.anims.generateFrameNumbers("ice_ball", {
+				start: 6,
+				end: 11,
+			}),
+			frameRate: 24,
 		});
 	}
 }
@@ -3471,6 +3572,8 @@ export class RockBallRing implements Behavior {
 	#count: number = 8;
 	#angleOffset: number = 0;
 	#ignoreInteriorWalls = false;
+	#colorTint: number | undefined;
+	#appearance: "rock" | "ice" = "rock";
 	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
 
@@ -3483,6 +3586,9 @@ export class RockBallRing implements Behavior {
 			angleOffset?: number;
 			// See `RangedRockBall`.
 			ignoreInteriorWalls?: boolean;
+			colorTint?: number;
+			// See `RangedRockBall`.
+			appearance?: "rock" | "ice";
 		}
 	) {
 		this.name = name;
@@ -3492,6 +3598,8 @@ export class RockBallRing implements Behavior {
 		this.#postAttackTime = config?.postAttackTime ?? this.#postAttackTime;
 		this.#count = config?.count ?? this.#count;
 		this.#angleOffset = config?.angleOffset ?? this.#angleOffset;
+		this.#colorTint = config?.colorTint;
+		this.#appearance = config?.appearance ?? this.#appearance;
 	}
 
 	init(
@@ -3504,6 +3612,8 @@ export class RockBallRing implements Behavior {
 				postAttackTime: 0,
 				forceDirectionDegree: this.#angleOffset + (360 / this.#count) * i,
 				ignoreInteriorWalls: this.#ignoreInteriorWalls,
+				colorTint: this.#colorTint,
+				appearance: this.#appearance,
 			}).init(sprite, () => {});
 		}
 		this.#timer = sprite.scene.time.addEvent({
@@ -4277,9 +4387,18 @@ export class IceBeam implements Behavior {
 
 	init(
 		sprite: Phaser.GameObjects.Sprite,
-		goToNextState: BehaviorCompleteCallback,
-		enemyManager: EnemyManager
+		goToNextState: BehaviorCompleteCallback
 	): void {
+		// The beam ends when it hits the player or when its animation finishes,
+		// whichever comes first.
+		let hasFinished = false;
+		const finish = () => {
+			if (hasFinished) {
+				return;
+			}
+			hasFinished = true;
+			goToNextState();
+		};
 		if (!sprite.body || !isDynamicSprite(sprite)) {
 			throw new Error("Could not update monster");
 		}
@@ -4330,7 +4449,7 @@ export class IceBeam implements Behavior {
 				if (!isTilemapTile(tile)) {
 					return;
 				}
-				this.freezeWaterTile(tile, sprite, enemyManager);
+				freezeWaterTile(sprite.scene, tile, this.iceMeltTime);
 			}
 		);
 
@@ -4339,7 +4458,7 @@ export class IceBeam implements Behavior {
 			MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
 			effect.destroy();
 
-			goToNextState();
+			finish();
 		});
 
 		sprite.once(Events.MonsterDying, () => {
@@ -4354,56 +4473,98 @@ export class IceBeam implements Behavior {
 			sprite.scene?.sound.stopByKey("freeze");
 			effect?.destroy();
 
-			goToNextState();
+			finish();
 		});
 	}
+}
 
-	freezeWaterTile(
-		tile: Phaser.Tilemaps.Tile,
-		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
-		enemyManager: EnemyManager
-	) {
-		if (!isTileWithPropertiesObject(tile) || !tile.properties.isWater) {
-			return;
-		}
-		sprite.scene.sound.play("freeze");
-		const iceTileFrame = 284;
-		getMap().removeTile(tile, iceTileFrame);
-		sprite.scene.time.addEvent({
-			delay: this.iceMeltTime,
-			callback: () => this.meltFrozenTile(tile, sprite, enemyManager),
+/**
+ * Turn a water tile into ice that the player can walk on. It melts back after
+ * `meltTime`, but never out from under the player.
+ */
+export function freezeWaterTile(
+	scene: Phaser.Scene,
+	tile: Phaser.Tilemaps.Tile,
+	meltTime: number
+) {
+	if (!isTileWithPropertiesObject(tile) || !tile.properties.isWater) {
+		return;
+	}
+	scene.sound.play("freeze");
+	const iceTileFrame = 284;
+	getMap().removeTile(tile, iceTileFrame);
+	scene.time.addEvent({
+		delay: meltTime,
+		callback: () => meltFrozenTile(scene, tile, meltTime),
+	});
+}
+
+function meltFrozenTile(
+	scene: Phaser.Scene,
+	tile: Phaser.Tilemaps.Tile,
+	meltTime: number
+) {
+	if (!isTileWithPropertiesObject(tile) || !tile.properties.isWater) {
+		return;
+	}
+	const player = getPlayerOrThrow();
+	if (scene.physics.overlapTiles(player, [tile])) {
+		// Do not melt the tile we stand on.
+		scene.time.addEvent({
+			delay: meltTime,
+			callback: () => meltFrozenTile(scene, tile, meltTime),
 		});
+		return;
 	}
 
-	meltFrozenTile(
-		tile: Phaser.Tilemaps.Tile,
-		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
-		enemyManager: EnemyManager
-	) {
-		if (
-			!isTileWithPropertiesObject(tile) ||
-			!tile.properties.isWater ||
-			!sprite?.scene
-		) {
-			return;
-		}
-		const player = getPlayerOrThrow();
-		if (sprite.scene.physics.overlapTiles(player, [tile])) {
-			// Do not melt the tile we stand on.
-			sprite.scene.time.addEvent({
-				delay: this.iceMeltTime,
-				callback: () => this.meltFrozenTile(tile, sprite, enemyManager),
-			});
-			return;
-		}
+	getMap().removeTile(tile);
+	getMap().putTileAt(tile, tile.x, tile.y, true, tile.layer.name);
+	const landLayer = getMap().getLayer("Background");
+	if (!landLayer) {
+		throw new Error("Could not find land layer for ice beam");
+	}
+	landLayer.tilemapLayer.setCollisionByProperty({ collides: true });
+}
 
-		getMap().removeTile(tile);
-		getMap().putTileAt(tile, tile.x, tile.y, true, tile.layer.name);
-		const landLayer = getMap().getLayer("Background");
-		if (!landLayer) {
-			throw new Error("Could not find land layer for ice beam");
+/**
+ * Freeze the water around the monster so the player can walk up to it.
+ */
+export class FreezeWater implements Behavior {
+	name: string;
+	#radius = 32;
+	#meltTime = 4000;
+
+	constructor(
+		name: string,
+		config?: {
+			// How far from the monster's center to freeze.
+			radius?: number;
+			meltTime?: number;
 		}
-		landLayer.tilemapLayer.setCollisionByProperty({ collides: true });
+	) {
+		this.name = name;
+		this.#radius = config?.radius ?? this.#radius;
+		this.#meltTime = config?.meltTime ?? this.#meltTime;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		const center = sprite.body.center;
+		const tiles = getMap().getTilesWithinShape(
+			new Phaser.Geom.Circle(center.x, center.y, this.#radius),
+			{},
+			undefined,
+			"Background"
+		);
+		tiles?.forEach((tile) =>
+			freezeWaterTile(sprite.scene, tile, this.#meltTime)
+		);
+		goToNextState();
 	}
 }
 
