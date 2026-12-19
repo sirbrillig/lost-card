@@ -28,6 +28,7 @@ import {
 	knockBack,
 	getPositionInFrontOfSprite,
 	isEnemy,
+	isSpriteInsideSolidTile,
 } from "./shared";
 import { EnemyManager } from "./EnemyManager";
 import { TeleportSystem } from "./TeleportSystem";
@@ -2531,6 +2532,529 @@ export class SeedVolley implements Behavior {
 		this.#finished = true;
 		this.#scene?.sound.stopByKey("fire-loop");
 		goToNextState();
+	}
+}
+
+/**
+ * Shoot a vine at a target (eg: where a LaserSight locked on). If it touches
+ * the player, it drags them back to the monster, over any walls, like the
+ * player's own Plant Card. Otherwise it retracts.
+ */
+export class VineLash implements Behavior {
+	name: string;
+	#targetPosition:
+		| { x: number; y: number }
+		| (() => { x: number; y: number } | undefined)
+		| undefined;
+	#length = 220;
+	#extendTime = 250;
+	#pullSpeed = 260;
+	#onCatch: (() => void) | undefined;
+
+	#sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody | undefined;
+	#segments: Phaser.GameObjects.Image[] = [];
+	#tween: Phaser.Tweens.Tween | undefined;
+	#timers: Phaser.Time.TimerEvent[] = [];
+	#state: "extending" | "pulling" | "retracting" | "done" = "extending";
+	#direction = new Phaser.Math.Vector2(1, 0);
+	#vineLength = 0;
+	#isHoldingPlayer = false;
+	#lastSafePosition = new Phaser.Math.Vector2();
+	#pullTween: Phaser.Tweens.Tween | undefined;
+	#goToNextState: BehaviorCompleteCallback | undefined;
+
+	// Where to leave the player, measured from the monster's center.
+	static #holdDistance = 26;
+	static #retractTime = 200;
+	static #segmentSize = 8;
+
+	constructor(
+		name: string,
+		config?: {
+			targetPosition?:
+				{ x: number; y: number } | (() => { x: number; y: number } | undefined);
+			length?: number;
+			extendTime?: number;
+			pullSpeed?: number;
+			onCatch?: () => void;
+		}
+	) {
+		this.name = name;
+		this.#targetPosition = config?.targetPosition;
+		this.#length = config?.length ?? this.#length;
+		this.#extendTime = config?.extendTime ?? this.#extendTime;
+		this.#pullSpeed = config?.pullSpeed ?? this.#pullSpeed;
+		this.#onCatch = config?.onCatch;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		sprite.body.stop();
+		this.#sprite = sprite;
+		this.#goToNextState = goToNextState;
+		const target =
+			(typeof this.#targetPosition === "function"
+				? this.#targetPosition()
+				: this.#targetPosition) ?? getPlayerOrThrow().body.center;
+		this.#direction
+			.set(target.x - sprite.body.center.x, target.y - sprite.body.center.y)
+			.normalize();
+		sprite.scene.sound.play("plant");
+		this.#tween = sprite.scene.tweens.addCounter({
+			from: 0,
+			to: this.#length,
+			duration: this.#extendTime,
+			onUpdate: (tween) => {
+				this.#vineLength = tween.getValue() ?? 0;
+			},
+			onComplete: () => {
+				this.#tween = undefined;
+				if (this.#state === "extending") {
+					this.#retract();
+				}
+			},
+		});
+	}
+
+	update(): void {
+		const sprite = this.#sprite;
+		if (!sprite?.body) {
+			return;
+		}
+		const start = sprite.body.center;
+		const player = getPlayerOrThrow();
+		switch (this.#state) {
+			case "extending": {
+				const tip = this.#getTip();
+				this.#drawVine(start, tip);
+				const hitbox = getPlayerDamageHitboxOrThrow();
+				const line = new Phaser.Geom.Line(start.x, start.y, tip.x, tip.y);
+				const bounds = new Phaser.Geom.Rectangle(
+					hitbox.body.x,
+					hitbox.body.y,
+					hitbox.body.width,
+					hitbox.body.height
+				);
+				if (Phaser.Geom.Intersects.LineToRectangle(line, bounds)) {
+					this.#catchPlayer();
+				}
+				return;
+			}
+			case "pulling":
+				this.#drawVine(start, player.body.center);
+				return;
+			case "retracting":
+				this.#drawVine(start, this.#getTip());
+				return;
+		}
+	}
+
+	cleanUp(): void {
+		this.#state = "done";
+		this.#releasePlayer();
+		this.#tween?.remove();
+		this.#tween = undefined;
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#clearVine();
+	}
+
+	#getTip(): { x: number; y: number } {
+		const start = this.#sprite?.body.center ?? { x: 0, y: 0 };
+		return {
+			x: start.x + this.#direction.x * this.#vineLength,
+			y: start.y + this.#direction.y * this.#vineLength,
+		};
+	}
+
+	/**
+	 * Drag the player to a spot next to the monster. This moves them by
+	 * position rather than velocity so they always stop exactly there.
+	 */
+	#catchPlayer(): void {
+		const sprite = this.#sprite;
+		if (!sprite) {
+			return;
+		}
+		this.#state = "pulling";
+		this.#tween?.remove();
+		this.#tween = undefined;
+		const player = getPlayerOrThrow();
+		this.#lastSafePosition.set(player.x, player.y);
+		this.#isHoldingPlayer = true;
+		MainEvents.emit(Events.StunPlayer, true);
+		// Like the Plant Card, this lets the player pass over walls.
+		player.data.set(DataKeys.IsPlantCardGrappleActive, true);
+		player.body.stop();
+		sprite.scene.cameras.main.shake(150, 0.004);
+		this.#onCatch?.();
+
+		const monsterCenter = sprite.body.center;
+		const away = new Phaser.Math.Vector2(
+			player.body.center.x - monsterCenter.x,
+			player.body.center.y - monsterCenter.y
+		);
+		away.normalize();
+		const holdCenter = this.#findOpenSpot(player, {
+			x: monsterCenter.x + away.x * VineLash.#holdDistance,
+			y: monsterCenter.y + away.y * VineLash.#holdDistance,
+		});
+		// The tween moves the sprite, whose position is not its body's center.
+		const bodyOffset = {
+			x: player.body.center.x - player.x,
+			y: player.body.center.y - player.y,
+		};
+		const pullDistance = Phaser.Math.Distance.BetweenPoints(
+			player.body.center,
+			holdCenter
+		);
+		this.#pullTween = sprite.scene.tweens.add({
+			targets: player,
+			x: holdCenter.x - bodyOffset.x,
+			y: holdCenter.y - bodyOffset.y,
+			duration: Math.max(50, (pullDistance / this.#pullSpeed) * 1000),
+			ease: "Sine.easeIn",
+			onUpdate: () => {
+				// Don't let anything else move the player during the pull.
+				player.body.setVelocity(0, 0);
+			},
+			onComplete: () => {
+				this.#pullTween = undefined;
+				this.#releasePlayer();
+				this.#finish();
+			},
+		});
+	}
+
+	/**
+	 * The open spot nearest to `preferred` where the player's body would not
+	 * be inside a wall (eg: if the monster is standing next to one).
+	 */
+	#findOpenSpot(
+		player: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
+		preferred: { x: number; y: number }
+	): { x: number; y: number } {
+		const layers = [
+			TilemapLayer.get("Background"),
+			TilemapLayer.get("Stuff"),
+		].filter((layer) => layer !== undefined);
+		const { width, height } = player.body;
+		const isOpen = (point: { x: number; y: number }) =>
+			layers.every(
+				(layer) =>
+					layer.getTilesWithinWorldXY(
+						point.x - width / 2,
+						point.y - height / 2,
+						width,
+						height,
+						{ isColliding: true }
+					).length === 0
+			);
+		const steps = 16;
+		for (let radius = 0; radius <= 64; radius += 8) {
+			for (let step = 0; step < (radius === 0 ? 1 : steps); step++) {
+				const angle = (step / steps) * Math.PI * 2;
+				const point = {
+					x: preferred.x + Math.cos(angle) * radius,
+					y: preferred.y + Math.sin(angle) * radius,
+				};
+				if (isOpen(point)) {
+					return point;
+				}
+			}
+		}
+		return preferred;
+	}
+
+	#releasePlayer(): void {
+		if (!this.#isHoldingPlayer) {
+			return;
+		}
+		this.#isHoldingPlayer = false;
+		this.#pullTween?.remove();
+		this.#pullTween = undefined;
+		const player = getPlayerOrThrow();
+		player.body.stop();
+		player.data.set(DataKeys.IsPlantCardGrappleActive, false);
+		// If the player ends up inside a wall, put them back where they were.
+		const layers = [TilemapLayer.get("Background"), TilemapLayer.get("Stuff")];
+		if (
+			layers.some((layer) => layer && isSpriteInsideSolidTile(player, layer))
+		) {
+			player.setPosition(this.#lastSafePosition.x, this.#lastSafePosition.y);
+		}
+		MainEvents.emit(Events.StunPlayer, false);
+	}
+
+	#retract(): void {
+		const sprite = this.#sprite;
+		if (!sprite) {
+			return;
+		}
+		this.#state = "retracting";
+		this.#tween = sprite.scene.tweens.addCounter({
+			from: this.#vineLength,
+			to: 0,
+			duration: VineLash.#retractTime,
+			onUpdate: (tween) => {
+				this.#vineLength = tween.getValue() ?? 0;
+			},
+			onComplete: () => {
+				this.#tween = undefined;
+				this.#finish();
+			},
+		});
+	}
+
+	#finish(): void {
+		if (this.#state === "done") {
+			return;
+		}
+		this.#state = "done";
+		this.#clearVine();
+		this.#goToNextState?.();
+	}
+
+	#drawVine(
+		start: { x: number; y: number },
+		end: { x: number; y: number }
+	): void {
+		const sprite = this.#sprite;
+		if (!sprite) {
+			return;
+		}
+		this.#clearVine();
+		const length = Phaser.Math.Distance.BetweenPoints(start, end);
+		const angle = Phaser.Math.Angle.BetweenPoints(start, end);
+		const count = Math.floor(length / VineLash.#segmentSize);
+		for (let i = 0; i < count; i++) {
+			const distance = i * VineLash.#segmentSize;
+			const segment = sprite.scene.add.image(
+				start.x + Math.cos(angle) * distance,
+				start.y + Math.sin(angle) * distance,
+				"plant-power"
+			);
+			segment.setRotation(angle);
+			segment.setDepth(config.effectDepth);
+			this.#segments.push(segment);
+		}
+	}
+
+	#clearVine(): void {
+		this.#segments.forEach((segment) => segment.destroy());
+		this.#segments = [];
+	}
+}
+
+/**
+ * Roots tunnel from the monster toward the player (under walls), marking
+ * each spot they will burst from, then thorns erupt there. The line is aimed
+ * when the attack starts so the player can step out of it.
+ */
+export class RootEruption implements Behavior {
+	name: string;
+	#count = 14;
+	#spacing = 16;
+	#stepTime = 70;
+	#warnTime = 700;
+	#radius = 9;
+	#color = 0x5aa02c;
+	#angleOffsets = [0];
+
+	#effects: Phaser.GameObjects.GameObject[] = [];
+	#tweens: Phaser.Tweens.Tween[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
+
+	constructor(
+		name: string,
+		config?: {
+			count?: number;
+			spacing?: number;
+			// Time between each marker appearing along the line.
+			stepTime?: number;
+			// How long each marker shows before thorns burst from it.
+			warnTime?: number;
+			radius?: number;
+			color?: number;
+			// One line per offset, in degrees away from the player.
+			angleOffsets?: number[];
+		}
+	) {
+		this.name = name;
+		this.#count = config?.count ?? this.#count;
+		this.#spacing = config?.spacing ?? this.#spacing;
+		this.#stepTime = config?.stepTime ?? this.#stepTime;
+		this.#warnTime = config?.warnTime ?? this.#warnTime;
+		this.#radius = config?.radius ?? this.#radius;
+		this.#color = config?.color ?? this.#color;
+		this.#angleOffsets = config?.angleOffsets ?? this.#angleOffsets;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		sprite.body.stop();
+		const start = {
+			x: sprite.body.center.x,
+			y: sprite.body.center.y,
+		};
+		const room = getActiveRoom();
+		const player = getPlayerOrThrow().body.center;
+		const baseAngle = Phaser.Math.Angle.BetweenPoints(start, player);
+		this.#angleOffsets.forEach((offset) => {
+			const angle = baseAngle + Phaser.Math.DegToRad(offset);
+			for (let i = 0; i < this.#count; i++) {
+				const distance = this.#spacing * (i + 1);
+				const point = {
+					x: start.x + Math.cos(angle) * distance,
+					y: start.y + Math.sin(angle) * distance,
+				};
+				if (room && !this.#isInsideRoomWalls(point, room)) {
+					break;
+				}
+				this.#timers.push(
+					sprite.scene.time.addEvent({
+						delay: this.#stepTime * i,
+						callback: () => this.#warn(sprite, point),
+					})
+				);
+			}
+		});
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: this.#stepTime * this.#count + this.#warnTime + 400,
+				callback: () => {
+					this.cleanUp();
+					goToNextState();
+				},
+			})
+		);
+	}
+
+	cleanUp(): void {
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#tweens.forEach((tween) => tween.remove());
+		this.#tweens = [];
+		this.#effects.forEach((effect) => effect.destroy());
+		this.#effects = [];
+	}
+
+	#warn(sprite: Phaser.GameObjects.Sprite, point: { x: number; y: number }) {
+		const marker = sprite.scene.add.graphics();
+		// On the ground, under the player and monsters.
+		marker.setDepth(config.playerDepth - 1);
+		this.#effects.push(marker);
+		this.#dirt(sprite.scene, point, 2);
+		this.#tweens.push(
+			sprite.scene.tweens.addCounter({
+				from: 0,
+				to: 1,
+				duration: this.#warnTime,
+				onUpdate: (tween) => {
+					const progress = tween.getValue() ?? 0;
+					const pulse =
+						0.5 + 0.5 * Math.sin(progress * progress * Math.PI * 10);
+					marker.clear();
+					marker.fillStyle(this.#color, 0.15 + 0.25 * progress);
+					marker.fillCircle(point.x, point.y, this.#radius);
+					marker.lineStyle(1, this.#color, 0.4 + 0.6 * pulse);
+					marker.strokeCircle(point.x, point.y, this.#radius);
+				},
+				onComplete: () => {
+					marker.destroy();
+					this.#burst(sprite, point);
+				},
+			})
+		);
+	}
+
+	#burst(sprite: Phaser.GameObjects.Sprite, point: { x: number; y: number }) {
+		const effect = sprite.scene.add.graphics();
+		effect.setDepth(config.effectDepth);
+		this.#effects.push(effect);
+		this.#dirt(sprite.scene, point, 5);
+		this.#tweens.push(
+			sprite.scene.tweens.addCounter({
+				from: 0,
+				to: 1,
+				duration: 250,
+				onUpdate: (tween) => {
+					const progress = tween.getValue() ?? 0;
+					// Thorns: spikes that shoot up and then fade.
+					const height = this.#radius * 1.6 * Math.sin(progress * Math.PI);
+					effect.clear();
+					effect.fillStyle(this.#color, 1 - progress * 0.5);
+					[-6, 0, 6].forEach((offsetX, index) => {
+						const spikeHeight = index === 1 ? height : height * 0.7;
+						effect.fillTriangle(
+							point.x + offsetX - 3,
+							point.y + 4,
+							point.x + offsetX + 3,
+							point.y + 4,
+							point.x + offsetX,
+							point.y + 4 - spikeHeight
+						);
+					});
+				},
+				onComplete: () => effect.destroy(),
+			})
+		);
+		const hitbox = getPlayerDamageHitboxOrThrow();
+		const bounds = new Phaser.Geom.Rectangle(
+			hitbox.body.x,
+			hitbox.body.y,
+			hitbox.body.width,
+			hitbox.body.height
+		);
+		const area = new Phaser.Geom.Circle(point.x, point.y, this.#radius);
+		if (Phaser.Geom.Intersects.CircleToRectangle(area, bounds)) {
+			MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
+		}
+	}
+
+	#isInsideRoomWalls(
+		point: { x: number; y: number },
+		room: Phaser.Types.Tilemaps.TiledObject
+	): boolean {
+		// Rooms include their outer walls, which are one tile thick.
+		const wall = 16;
+		return (
+			room.x !== undefined &&
+			room.y !== undefined &&
+			room.width !== undefined &&
+			room.height !== undefined &&
+			point.x >= room.x + wall &&
+			point.x <= room.x + room.width - wall &&
+			point.y >= room.y + wall &&
+			point.y <= room.y + room.height - wall
+		);
+	}
+
+	#dirt(scene: Phaser.Scene, point: { x: number; y: number }, count: number) {
+		const emitter = scene.add.particles(point.x, point.y, "monster_explode1", {
+			frame: [1, 2, 3],
+			lifespan: 350,
+			speed: { min: 10, max: 40 },
+			angle: { min: 200, max: 340 },
+			scale: { start: 0.35, end: 0 },
+			tint: 0x8a6a3a,
+			emitting: false,
+		});
+		emitter.setDepth(config.effectDepth);
+		emitter.explode(count);
+		emitter.once(Phaser.GameObjects.Particles.Events.COMPLETE, () => {
+			emitter?.destroy();
+		});
 	}
 }
 

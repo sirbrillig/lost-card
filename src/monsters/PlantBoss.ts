@@ -17,12 +17,16 @@ import {
 	Tired,
 	SpawnEnemies,
 	TeleportToPlatform,
+	LaserSight,
+	RootEruption,
+	VineLash,
 } from "../lib/behaviors";
 import {
 	type Creator,
 	act,
 	check,
 	cycle,
+	random,
 	loop,
 	once,
 	parallel,
@@ -44,12 +48,13 @@ const seedSpeed = 55;
 const closeRange = 64;
 
 const thornColor = 0x5aa02c;
+const vineColor = 0x7dff5a;
 
 // Confusion lasts much longer elsewhere but in a boss fight it's brutal.
 const sporeConfuseTime = 3000;
 
 export class PlantBoss extends BaseMonster {
-	hitPoints: number = 64;
+	hitPoints: number = 100;
 	isBoss = true;
 	primaryColor = 0x97a21a;
 	enemyManager: EnemyManager;
@@ -57,6 +62,7 @@ export class PlantBoss extends BaseMonster {
 	monsters: BaseMonster[] = [];
 	#previousFlowerTiles: Phaser.Tilemaps.Tile[] = [];
 	#wasHitBySeed = false;
+	#didCatchPlayer = false;
 
 	constructor(
 		scene: Phaser.Scene,
@@ -140,31 +146,93 @@ export class PlantBoss extends BaseMonster {
 				),
 				sel(
 					seq(
-						check(() => this.#isPlayerClose()),
-						this.#createThornBurst()
+						check(() => this.getHealthRatio() <= 0.5),
+						once("enrage", this.#createEnrage()),
+						this.#createPhaseTwoCycle()
 					),
-					this.#createSeedVolley()
+					this.#createPhaseOneCycle()
+				)
+			)
+		);
+	}
+
+	/**
+	 * Attack (thorns up close, seeds from afar), teleport to the other side of
+	 * the wall, sometimes summon flowers, and wander.
+	 */
+	#createPhaseOneCycle(): Creator {
+		return seq(
+			sel(
+				seq(
+					check(() => this.#isPlayerClose()),
+					this.#createThornBurst()
 				),
-				run(() => {
-					this.monsters.forEach((monster) => monster.silentKill());
-					this.monsters = [];
-					this.currentSide = this.currentSide === "left" ? "right" : "left";
-				}),
-				act(TeleportToPlatform, 2000),
-				repeat(
-					2,
-					act(Poof, { particleLifeSpan: 1500, confuseTime: sporeConfuseTime })
+				this.#createSeedVolley(3, 550)
+			),
+			this.#createTeleport(),
+			// Flowers every other time so they don't dominate the fight.
+			cycle(
+				this.#createSummonFlowers(),
+				run(() => {})
+			),
+			act(RandomlyWalk, {
+				speed: 75,
+				minWalkTime: 500,
+				maxWalkTime: 3000,
+			})
+		);
+	}
+
+	/**
+	 * At half health the boss roars and shows off its new roots.
+	 */
+	#createEnrage(): Creator {
+		return seq(
+			act(Roar),
+			// The roar stuns the player so give them a moment to get moving.
+			wait(400),
+			this.#createRootEruption()
+		);
+	}
+
+	/**
+	 * Short walks and attacks picked at random (never the same one twice in a
+	 * row) based on where the player is, then teleport to the other side.
+	 */
+	#createPhaseTwoCycle(): Creator {
+		return seq(
+			act(RandomlyWalk, { speed: 85, minWalkTime: 500, maxWalkTime: 1200 }),
+			sel(
+				seq(
+					check(() => this.#isPlayerClose()),
+					this.#createThornBurst({ warnTime: 700, radius: 56 })
 				),
-				// Flowers every other time so they don't dominate the fight.
-				cycle(
-					this.#createSummonFlowers(),
-					run(() => {})
-				),
-				act(RandomlyWalk, {
-					speed: 75,
-					minWalkTime: 500,
-					maxWalkTime: 3000,
-				})
+				random(
+					{ avoidRepeatKey: "plant-phase-two-far-attack" },
+					this.#createSeedVolley(5, 400),
+					this.#createRootEruption(),
+					this.#createVineGrapple()
+				)
+			),
+			this.#createTeleport()
+		);
+	}
+
+	/**
+	 * Clear any flowers and teleport to the platform on the other side of the
+	 * wall, puffing spores on arrival.
+	 */
+	#createTeleport(): Creator {
+		return seq(
+			run(() => {
+				this.monsters.forEach((monster) => monster.silentKill());
+				this.monsters = [];
+				this.currentSide = this.currentSide === "left" ? "right" : "left";
+			}),
+			act(TeleportToPlatform, 2000),
+			repeat(
+				2,
+				act(Poof, { particleLifeSpan: 1500, confuseTime: sporeConfuseTime })
 			)
 		);
 	}
@@ -186,8 +254,10 @@ export class PlantBoss extends BaseMonster {
 	 * The boss shakes and thorns burst out of the ground around it. The warning
 	 * outlines exactly how far they reach.
 	 */
-	#createThornBurst(): Creator {
-		const warnTime = 900;
+	#createThornBurst({
+		warnTime = 900,
+		radius = 48,
+	}: { warnTime?: number; radius?: number } = {}): Creator {
 		return seq(
 			parallel(
 				act(Telegraph, {
@@ -197,7 +267,7 @@ export class PlantBoss extends BaseMonster {
 					flashColor: 0xffffff,
 				}),
 				act(Shockwave, {
-					radius: 48,
+					radius,
 					duration: 300,
 					color: thornColor,
 					warnTime,
@@ -208,12 +278,70 @@ export class PlantBoss extends BaseMonster {
 	}
 
 	/**
+	 * Roots tunnel toward the player, under the wall, marking where thorns will
+	 * burst. Two more lines follow, each aimed at wherever the player went.
+	 */
+	#createRootEruption(): Creator {
+		const eruption = act(RootEruption, {
+			count: 18,
+			color: thornColor,
+		});
+		return seq(
+			act(Telegraph, {
+				duration: 600,
+				shake: 1,
+				dust: true,
+			}),
+			parallel(eruption, seq(wait(900), eruption), seq(wait(1800), eruption))
+		);
+	}
+
+	/**
+	 * The boss aims a vine at the player, then lashes it out. If it catches
+	 * them, it drags them over the wall to its side and thorns burst around it
+	 * (with the usual warning so they can still escape). Either way it rests
+	 * afterward so the player can hit it.
+	 */
+	#createVineGrapple(): Creator {
+		let target: { x: number; y: number } | undefined;
+		return seq(
+			act(LaserSight, {
+				isHidden: false,
+				fromCenter: true,
+				color: vineColor,
+				postAttackTime: 500,
+				onTarget: (aimedAt) => {
+					target = aimedAt;
+				},
+			}),
+			run(() => {
+				this.#didCatchPlayer = false;
+			}),
+			act(VineLash, {
+				length: 320,
+				targetPosition: () => target,
+				onCatch: () => {
+					this.#didCatchPlayer = true;
+				},
+			}),
+			sel(
+				seq(
+					check(() => this.#didCatchPlayer),
+					this.#createThornBurst()
+				),
+				run(() => {})
+			),
+			act(Tired, { duration: 1500, pushable: false })
+		);
+	}
+
+	/**
 	 * The boss crouches and flashes green, then seeds pop out of it and chase
 	 * the player, stop and flash, then dash. Hitting one with the sword sends
 	 * it back, and if it lands the boss is stunned long enough for the player
 	 * to grapple over and attack.
 	 */
-	#createSeedVolley(): Creator {
+	#createSeedVolley(count: number, delayBetweenSeeds: number): Creator {
 		return seq(
 			act(Telegraph, {
 				duration: 700,
@@ -222,8 +350,8 @@ export class PlantBoss extends BaseMonster {
 				sound: "plant",
 			}),
 			act(SeedVolley, {
-				count: 3,
-				delayBetweenSeeds: 550,
+				count,
+				delayBetweenSeeds,
 				speed: seedSpeed,
 				onReflectHit: () => {
 					this.#wasHitBySeed = true;
