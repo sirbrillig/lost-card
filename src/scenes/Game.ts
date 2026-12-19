@@ -415,7 +415,7 @@ export class Game extends Scene {
 		});
 	}
 
-	makePlayerConfused() {
+	makePlayerConfused(duration: number = config.playerConfusedTime) {
 		if (this.isPlayerConfused()) {
 			return;
 		}
@@ -433,7 +433,7 @@ export class Game extends Scene {
 		this.updateStatusIcon();
 		this.time.addEvent({
 			repeat: 0,
-			delay: config.playerConfusedTime,
+			delay: duration,
 			callback: () => {
 				this.setPlayerConfused(false);
 				this.statusBounce?.destroy();
@@ -1432,11 +1432,11 @@ export class Game extends Scene {
 	}
 
 	#setUpPlayerConditions(): void {
-		MainEvents.on(Events.ConfusePlayer, () => {
+		MainEvents.on(Events.ConfusePlayer, (_: boolean, duration?: number) => {
 			if (this.isPlayerInvincible() || this.isPlayerHiddenInvincible()) {
 				return;
 			}
-			this.makePlayerConfused();
+			this.makePlayerConfused(duration);
 		});
 		MainEvents.on(Events.StunPlayer, (setting: boolean) =>
 			this.setPlayerStunned(setting)

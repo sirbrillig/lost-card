@@ -1276,6 +1276,12 @@ interface SavedTint {
 }
 
 function saveTint(sprite: Phaser.GameObjects.Sprite): SavedTint {
+	// A fill tint is always a brief flash (eg: when the monster is hit) so we
+	// must not save it or we'd restore the flash and the sprite would be stuck
+	// that color.
+	if (sprite.tintFill) {
+		return { isTinted: false, tintFill: false, color: 0xffffff };
+	}
 	return {
 		isTinted: sprite.isTinted,
 		tintFill: sprite.tintFill,
@@ -2068,6 +2074,7 @@ export class StickyPoison implements Behavior {
 export class Poof implements Behavior {
 	#postAttackTime = 1000;
 	#particleLifeSpan = 800;
+	#confuseTime: number | undefined;
 	name: string;
 
 	constructor(
@@ -2075,12 +2082,16 @@ export class Poof implements Behavior {
 		options?: {
 			postAttackTime?: number;
 			particleLifeSpan?: number;
+			// How long the player stays confused if the spores touch them (in ms).
+			// Defaults to config.playerConfusedTime.
+			confuseTime?: number;
 		}
 	) {
 		this.name = name;
 		this.#postAttackTime = options?.postAttackTime ?? this.#postAttackTime;
 		this.#particleLifeSpan =
 			options?.particleLifeSpan ?? this.#particleLifeSpan;
+		this.#confuseTime = options?.confuseTime;
 	}
 
 	init(
@@ -2105,7 +2116,7 @@ export class Poof implements Behavior {
 				const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
 				const didHit = playerDamageHitbox.body?.hitTest(x, y) ?? false;
 				if (didHit) {
-					MainEvents.emit(Events.ConfusePlayer, true);
+					MainEvents.emit(Events.ConfusePlayer, true, this.#confuseTime);
 				}
 				return didHit;
 			},

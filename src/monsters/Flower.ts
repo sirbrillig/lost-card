@@ -1,23 +1,31 @@
-import { WaitForActive, Poof } from "../lib/behaviors";
+import { WaitForActive, Poof, Telegraph } from "../lib/behaviors";
 import { DataKeys } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import { BaseMonster } from "./BaseMonster";
 
-type AllStates = "wait" | "burst";
+type AllStates = "wait" | "swell" | "burst";
 
 export class Flower extends BaseMonster {
 	awareDistance: number = 60;
 	hitPoints = 10;
 	primaryColor = 0x34c24c;
+	#confuseTime: number | undefined;
 
 	constructor(
 		scene: Phaser.Scene,
 		enemyManager: EnemyManager,
 		x: number,
-		y: number
+		y: number,
+		options?: {
+			hitPoints?: number;
+			// How long the spores confuse the player (in ms).
+			confuseTime?: number;
+		}
 	) {
 		super(scene, enemyManager, x, y, "monsters2", 48);
 		this.data.set(DataKeys.Pushable, false);
+		this.hitPoints = options?.hitPoints ?? this.hitPoints;
+		this.#confuseTime = options?.confuseTime;
 	}
 
 	getInitialState(): AllStates {
@@ -70,13 +78,22 @@ export class Flower extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		switch (state) {
 			case "wait":
-				this.nextState = "burst";
+				this.nextState = "swell";
 				return new WaitForActive(state, {
 					distance: this.awareDistance,
 				});
+			case "swell":
+				// Shake and flash first so the player has time to back away or cut
+				// the flower down.
+				this.nextState = "burst";
+				return new Telegraph(state, {
+					duration: 700,
+					shake: 1,
+					flashColor: 0xd9a0ff,
+				});
 			case "burst":
 				this.nextState = "wait";
-				return new Poof(state);
+				return new Poof(state, { confuseTime: this.#confuseTime });
 		}
 	}
 }

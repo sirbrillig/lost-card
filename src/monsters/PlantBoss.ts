@@ -22,6 +22,7 @@ import {
 	type Creator,
 	act,
 	check,
+	cycle,
 	loop,
 	once,
 	parallel,
@@ -43,6 +44,9 @@ const seedSpeed = 55;
 const closeRange = 64;
 
 const thornColor = 0x5aa02c;
+
+// Confusion lasts much longer elsewhere but in a boss fight it's brutal.
+const sporeConfuseTime = 3000;
 
 export class PlantBoss extends BaseMonster {
 	hitPoints: number = 64;
@@ -147,17 +151,15 @@ export class PlantBoss extends BaseMonster {
 					this.currentSide = this.currentSide === "left" ? "right" : "left";
 				}),
 				act(TeleportToPlatform, 2000),
-				repeat(2, act(Poof, { particleLifeSpan: 1500 })),
-				run(() => {
-					this.#previousFlowerTiles = [];
-				}),
-				act(SpawnEnemies, {
-					enemiesToSpawn: 6,
-					// We will handle the max ourselves so we set it really high (we
-					// could probably use spawnedEnemyCount directly instead).
-					maxSpawnedEnemies: 1000,
-					createMonster: () => this.#createFlower(),
-				}),
+				repeat(
+					2,
+					act(Poof, { particleLifeSpan: 1500, confuseTime: sporeConfuseTime })
+				),
+				// Flowers every other time so they don't dominate the fight.
+				cycle(
+					this.#createSummonFlowers(),
+					run(() => {})
+				),
 				act(RandomlyWalk, {
 					speed: 75,
 					minWalkTime: 500,
@@ -240,6 +242,21 @@ export class PlantBoss extends BaseMonster {
 		);
 	}
 
+	#createSummonFlowers(): Creator {
+		return seq(
+			run(() => {
+				this.#previousFlowerTiles = [];
+			}),
+			act(SpawnEnemies, {
+				enemiesToSpawn: 3,
+				// We will handle the max ourselves so we set it really high (we
+				// could probably use spawnedEnemyCount directly instead).
+				maxSpawnedEnemies: 1000,
+				createMonster: () => this.#createFlower(),
+			})
+		);
+	}
+
 	/**
 	 * Summon a flower on a random tile on the side opposite the boss.
 	 */
@@ -281,7 +298,11 @@ export class PlantBoss extends BaseMonster {
 		this.#previousFlowerTiles.push(targetTile);
 		const x = targetTile.pixelX + targetTile.width / 2;
 		const y = targetTile.pixelY + targetTile.height / 2;
-		const monster = new Flower(this.scene, this.enemyManager, x, y);
+		const monster = new Flower(this.scene, this.enemyManager, x, y, {
+			// One sword hit.
+			hitPoints: 4,
+			confuseTime: sporeConfuseTime,
+		});
 		this.monsters.push(monster);
 		return monster;
 	}
