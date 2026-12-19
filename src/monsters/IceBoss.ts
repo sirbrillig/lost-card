@@ -8,13 +8,21 @@ import {
 	PowerUp,
 	FireWall,
 } from "../lib/behaviors";
+import {
+	type Creator,
+	act,
+	cycle,
+	loop,
+	once,
+	seq,
+	tree,
+} from "../lib/behaviorTree";
 import { BaseMonster } from "./BaseMonster";
 
 export class IceBoss extends BaseMonster {
 	hitPoints: number = 80;
 	primaryColor: number = 0x39b7e0;
 	isBoss = true;
-	#iceAttackCount: number = 0;
 
 	constructor(
 		scene: Phaser.Scene,
@@ -36,7 +44,7 @@ export class IceBoss extends BaseMonster {
 	}
 
 	getInitialState() {
-		return "initial";
+		return "main";
 	}
 
 	initSprites() {
@@ -83,75 +91,52 @@ export class IceBoss extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		const isBloodied = this.hitPoints < 5;
-		const waveSpeed = 7000;
-		const waveDelay = 3000;
-		const waveHeightA = 36;
-		const waveHeightB = 40;
-		const waveColor = 0x0800ff;
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state);
-			case "roar1":
-				this.nextState = "leftrightmarch";
-				return new Roar(state);
-			case "leftrightmarch":
-				this.nextState = "powerup";
-				return new LeftRightMarch(state, {
-					speed: isBloodied ? 90 : 70,
-				});
-			case "powerup":
-				this.nextState = this.#iceAttackCount >= 2 ? "waves1" : "icebeam";
-				return new PowerUp(state);
-			case "icebeam":
-				this.#iceAttackCount++;
-				this.nextState = "leftrightmarch";
-				return new IceBeam(state, isBloodied ? 200 : 150);
-			case "waves1":
-				this.#iceAttackCount = 0;
-				this.nextState = "waves2";
-				return new FireWall(state, {
-					speed: waveSpeed,
-					count: 16,
-					colorTint: waveColor,
-					postAttackTime: waveDelay,
-					fireHeight: waveHeightA,
-				});
-			case "waves2":
-				this.nextState = "waves3";
-				return new FireWall(state, {
-					speed: waveSpeed,
-					count: 10,
-					colorTint: waveColor,
-					postAttackTime: waveDelay,
-					fireHeight: waveHeightB,
-				});
-			case "waves3":
-				this.nextState = "waves4";
-				return new FireWall(state, {
-					speed: waveSpeed,
-					count: 16,
-					colorTint: waveColor,
-					postAttackTime: waveDelay,
-					fireHeight: waveHeightA,
-				});
-			case "waves4":
-				this.nextState = "leftrightmarch";
-				return new FireWall(state, {
-					speed: waveSpeed,
-					count: 10,
-					colorTint: waveColor,
-					postAttackTime: waveDelay,
-					fireHeight: waveHeightB,
-				});
-		}
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
+				),
+				act(LeftRightMarch, { speed: 70 }),
+				act(PowerUp),
+				this.#createAttacks()
+			)
+		);
 	}
 
-	isHittable(): boolean {
-		return (
-			this.getCurrentState() !== "initial" &&
-			!this.getCurrentState()?.includes("roar")
+	/**
+	 * Attacks happen in a fixed order so the player can learn them.
+	 */
+	#createAttacks(): Creator {
+		return cycle(
+			this.#createIceBeam(),
+			this.#createIceBeam(),
+			this.#createWaves()
 		);
+	}
+
+	/**
+	 * Fire a beam at the player that freezes the water it crosses, leaving a
+	 * path the player can use to reach the boss.
+	 */
+	#createIceBeam(): Creator {
+		return act(IceBeam, 150);
+	}
+
+	/**
+	 * Four sweeps of waves across the room. The rows alternate spacing so the
+	 * gaps move between sweeps.
+	 */
+	#createWaves(): Creator {
+		const wave = (count: number, fireHeight: number) =>
+			act(FireWall, {
+				speed: 7000,
+				count,
+				colorTint: 0x0800ff,
+				postAttackTime: 3000,
+				fireHeight,
+			});
+		return seq(wave(16, 36), wave(10, 40), wave(16, 36), wave(10, 40));
 	}
 }
