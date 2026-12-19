@@ -1464,7 +1464,11 @@ export class Game extends Scene {
 	#setUpEnemyCollider(): void {
 		const player = getPlayerOrThrow();
 		const playerDamageHitbox = getPhysicsSpriteOrThrow("playerDamageHitbox");
-		this.enemyCollider = this.physics.add.collider(
+		// This is an overlap rather than a collider because separating the
+		// bodies would only ever move the enemy (the hitbox follows the player)
+		// and since the hitbox is moved by position rather than velocity, Arcade
+		// physics can shove the enemy a long way, sometimes toward the player.
+		this.enemyCollider = this.physics.add.overlap(
 			playerDamageHitbox,
 			this.enemyManager.enemies,
 			(playerDamageHitbox, enemy) => {
