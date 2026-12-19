@@ -7,6 +7,8 @@ import {
 	IceBeam,
 	PowerUp,
 	FireWall,
+	LaserSight,
+	Telegraph,
 } from "../lib/behaviors";
 import {
 	type Creator,
@@ -99,7 +101,6 @@ export class IceBoss extends BaseMonster {
 					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
 				),
 				act(LeftRightMarch, { speed: 70 }),
-				act(PowerUp),
 				this.#createAttacks()
 			)
 		);
@@ -117,26 +118,57 @@ export class IceBoss extends BaseMonster {
 	}
 
 	/**
-	 * Fire a beam at the player that freezes the water it crosses, leaving a
-	 * path the player can use to reach the boss.
+	 * Charge up, aim, and fire a beam at the player that freezes the water it
+	 * crosses, leaving a path the player can use to reach the boss. The aim line
+	 * shows where that path will be.
 	 */
 	#createIceBeam(): Creator {
-		return act(IceBeam, 150);
+		let target: { x: number; y: number } | undefined;
+		return seq(
+			act(PowerUp),
+			act(LaserSight, {
+				isHidden: false,
+				fromCenter: true,
+				color: 0xa8e8ff,
+				postAttackTime: 700,
+				onTarget: (aimedAt) => {
+					target = aimedAt;
+				},
+			}),
+			// Fire where the laser aimed.
+			act(IceBeam, 150, { targetPosition: () => target })
+		);
 	}
 
 	/**
-	 * Four sweeps of waves across the room. The rows alternate spacing so the
-	 * gaps move between sweeps.
+	 * The boss rears up and the water rises along one wall, showing where each
+	 * wave will start, then four sweeps cross the room. The rows alternate
+	 * spacing so the gaps move between sweeps.
 	 */
 	#createWaves(): Creator {
+		const waveColor = 0x0800ff;
 		const wave = (count: number, fireHeight: number) =>
 			act(FireWall, {
 				speed: 7000,
 				count,
-				colorTint: 0x0800ff,
+				colorTint: waveColor,
 				postAttackTime: 3000,
 				fireHeight,
+				telegraphTime: 800,
 			});
-		return seq(wave(16, 36), wave(10, 40), wave(16, 36), wave(10, 40));
+		return seq(
+			act(Telegraph, {
+				duration: 900,
+				squash: -0.3,
+				shake: 1,
+				flashColor: 0xffffff,
+				dust: true,
+				sound: "wave",
+			}),
+			wave(16, 36),
+			wave(10, 40),
+			wave(16, 36),
+			wave(10, 40)
+		);
 	}
 }

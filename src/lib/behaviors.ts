@@ -3529,6 +3529,10 @@ export class FireWall implements Behavior {
 	#hitsWalls = false;
 	#colorTint: number | undefined;
 	#count: number | undefined;
+	#telegraphTime = 0;
+	#markers: Phaser.GameObjects.Sprite[] = [];
+	#markerTweens: Phaser.Tweens.Tween[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
 	name: string;
 
 	constructor(
@@ -3541,6 +3545,9 @@ export class FireWall implements Behavior {
 			colorTint?: number;
 			count?: number;
 			fireHeight?: number;
+			// Show a marker where each wave will start for this long before
+			// launching, so the player can see the side and the gaps.
+			telegraphTime?: number;
 		}
 	) {
 		this.name = name;
@@ -3551,6 +3558,7 @@ export class FireWall implements Behavior {
 		this.#colorTint = config?.colorTint;
 		this.#count = config?.count;
 		this.#fireHeight = config?.fireHeight ?? this.#fireHeight;
+		this.#telegraphTime = config?.telegraphTime ?? this.#telegraphTime;
 	}
 
 	init(
@@ -3570,21 +3578,46 @@ export class FireWall implements Behavior {
 			throw new Error("Cannot work outside of room");
 		}
 		const count = this.#count ?? activeRoom.height / this.#fireHeight;
-		for (let i = 0; i < count; i++) {
-			this.#shootFire(sprite, i);
+		const launch = () => {
+			// Launch from the markers (if any) so the waves appear where the player
+			// was told to expect them.
+			const startX =
+				this.#markers.length > 0 ? this.#getMarkerX(sprite) : undefined;
+			this.#removeMarkers();
+			for (let i = 0; i < count; i++) {
+				this.#shootFire(sprite, i, startX);
+			}
+			this.#timers.push(
+				sprite.scene.time.addEvent({
+					delay: this.#postAttackTime,
+					callback: () => {
+						goToNextState();
+					},
+				})
+			);
+		};
+		if (this.#telegraphTime <= 0) {
+			launch();
+			return;
 		}
-		sprite.scene.time.addEvent({
-			delay: this.#postAttackTime,
-			callback: () => {
-				goToNextState();
-			},
-		});
+		for (let i = 0; i < count; i++) {
+			this.#showMarker(sprite, i);
+		}
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: this.#telegraphTime,
+				callback: launch,
+			})
+		);
 	}
 
-	#shootFire(sprite: Phaser.GameObjects.Sprite, count: number): void {
-		if (!sprite.body || !isDynamicSprite(sprite)) {
-			throw new Error("Could not update monster");
-		}
+	cleanUp(): void {
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#removeMarkers();
+	}
+
+	#getStartPosition(count: number): { x: number; y: number } {
 		const activeRoom = getActiveRoom();
 		if (
 			!activeRoom?.x ||
@@ -3594,13 +3627,139 @@ export class FireWall implements Behavior {
 		) {
 			throw new Error("Cannot work outside of room");
 		}
-		const position = {
+		return {
 			x:
 				this.#direction === "right"
 					? activeRoom.x
 					: activeRoom.x + activeRoom.width,
 			y: activeRoom.y + count * this.#fireHeight,
 		};
+	}
+
+	/**
+	 * A bright copy of the wave that swells up on the side it will come from,
+	 * pulses, and flashes white right before launch.
+	 *
+	 * Rooms can be wider than the screen, so the marker sits at the edge of
+	 * the camera's view (but never outside the room) rather than at the wall,
+	 * which might be off-screen.
+	 */
+	#showMarker(sprite: Phaser.GameObjects.Sprite, count: number): void {
+		const markerScale = 0.8;
+		const flashTime = 150;
+		const position = this.#getStartPosition(count);
+		const marker = sprite.scene.add.sprite(
+			this.#getMarkerX(sprite),
+			position.y,
+			"fire-power",
+			0
+		);
+		if (!sprite.scene.anims.exists("fire-power-marker")) {
+			sprite.scene.anims.create({
+				key: "fire-power-marker",
+				// Only the swirling frames; the rest shrink away.
+				frames: sprite.anims.generateFrameNumbers("fire-power", {
+					start: 0,
+					end: 5,
+				}),
+				frameRate: 12,
+				repeat: -1,
+			});
+		}
+		marker.setDepth(config.effectDepth);
+		marker.setScale(0);
+		// A solid, lightened version of the wave color stands out against water.
+		const markerColor = Phaser.Display.Color.Interpolate.ColorWithColor(
+			Phaser.Display.Color.IntegerToColor(this.#colorTint ?? 0xffffff),
+			Phaser.Display.Color.IntegerToColor(0xffffff),
+			100,
+			50
+		);
+		const lightColor = Phaser.Display.Color.GetColor(
+			markerColor.r,
+			markerColor.g,
+			markerColor.b
+		);
+		marker.setTintFill(lightColor);
+		marker.anims.play("fire-power-marker", true);
+		this.#markers.push(marker);
+
+		// Stagger the rows so the edge ripples like water.
+		const stagger = count * 30;
+		const growTime = Math.max(0, this.#telegraphTime * 0.4 - stagger);
+		this.#markerTweens.push(
+			sprite.scene.tweens.add({
+				targets: marker,
+				scale: markerScale,
+				duration: growTime,
+				delay: stagger,
+				ease: "Back.easeOut",
+			}),
+			sprite.scene.tweens.add({
+				targets: marker,
+				alpha: 0.6,
+				y: position.y - 3,
+				duration: 200,
+				yoyo: true,
+				repeat: -1,
+				delay: stagger,
+				ease: "Sine.easeInOut",
+			})
+		);
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: Math.max(0, this.#telegraphTime - flashTime),
+				callback: () => {
+					marker.setTintFill(0xffffff);
+					marker.setAlpha(1);
+				},
+			})
+		);
+	}
+
+	// Keep markers on screen as the camera follows the player.
+	update(sprite: Phaser.GameObjects.Sprite): void {
+		if (this.#markers.length === 0) {
+			return;
+		}
+		const x = this.#getMarkerX(sprite);
+		this.#markers.forEach((marker) => marker.setX(x));
+	}
+
+	#getMarkerX(sprite: Phaser.GameObjects.Sprite): number {
+		const markerInset = 24;
+		const wallX = this.#getStartPosition(0).x;
+		const view = sprite.scene.cameras.main.worldView;
+		return this.#direction === "right"
+			? Math.max(wallX, view.left) + markerInset
+			: Math.min(wallX, view.right) - markerInset;
+	}
+
+	#removeMarkers(): void {
+		this.#markerTweens.forEach((tween) => tween.remove());
+		this.#markerTweens = [];
+		this.#markers.forEach((marker) => marker.destroy());
+		this.#markers = [];
+	}
+
+	#shootFire(
+		sprite: Phaser.GameObjects.Sprite,
+		count: number,
+		startX?: number
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		const activeRoom = getActiveRoom();
+		if (!activeRoom?.x || !activeRoom.width) {
+			throw new Error("Cannot work outside of room");
+		}
+		const position = this.#getStartPosition(count);
+		position.x = startX ?? position.x;
+		const endX =
+			this.#direction === "right"
+				? activeRoom.x + activeRoom.width
+				: activeRoom.x;
 		const effect = sprite.scene.add.sprite(
 			position.x,
 			position.y,
@@ -3630,11 +3789,9 @@ export class FireWall implements Behavior {
 		// Move effect
 		sprite.scene.tweens.add({
 			targets: effect,
-			x:
-				this.#direction === "right"
-					? activeRoom.x + activeRoom.width
-					: activeRoom.x,
-			duration: this.#speed,
+			x: endX,
+			// Keep the same pace when starting partway across the room.
+			duration: (this.#speed * Math.abs(endX - position.x)) / activeRoom.width,
 			onComplete: () => {
 				fireSound?.stop();
 				effect?.destroy();
@@ -4098,9 +4255,24 @@ export class IceBeam implements Behavior {
 	attackSpeed = 150;
 	name: string;
 
-	constructor(name: string, attackSpeed: number) {
+	#targetPosition:
+		| { x: number; y: number }
+		| (() => { x: number; y: number } | undefined)
+		| undefined;
+
+	constructor(
+		name: string,
+		attackSpeed: number,
+		options?: {
+			// Fire here instead of at the player. A function is called when the
+			// beam fires (eg: to use where a LaserSight aimed).
+			targetPosition?:
+				{ x: number; y: number } | (() => { x: number; y: number } | undefined);
+		}
+	) {
 		this.name = name;
 		this.attackSpeed = attackSpeed;
+		this.#targetPosition = options?.targetPosition;
 	}
 
 	init(
@@ -4141,11 +4313,11 @@ export class IceBeam implements Behavior {
 		effect.setDisplaySize(effect.body.width * 0.8, effect.body.height * 0.8);
 		effect.body.setSize(effect.body.width * 0.5, effect.body.height * 0.5);
 		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
-		sprite.scene.physics.moveToObject(
-			effect,
-			playerDamageHitbox,
-			this.attackSpeed
-		);
+		const target =
+			(typeof this.#targetPosition === "function"
+				? this.#targetPosition()
+				: this.#targetPosition) ?? playerDamageHitbox;
+		sprite.scene.physics.moveTo(effect, target.x, target.y, this.attackSpeed);
 
 		const landLayer = getMap().getLayer("Background");
 		if (!landLayer) {
