@@ -29,6 +29,7 @@ import {
 	getPositionInFrontOfSprite,
 	isEnemy,
 	isSpriteInsideSolidTile,
+	getSpriteFeetPosition,
 } from "./shared";
 import { EnemyManager } from "./EnemyManager";
 import { TeleportSystem } from "./TeleportSystem";
@@ -4250,6 +4251,696 @@ export class Shockwave implements Behavior {
 		this.#tween?.remove();
 		this.#tween = undefined;
 		this.#removeEffect();
+	}
+}
+
+/**
+ * Draw a jagged bolt of lightning from the sky down to `target` that fades
+ * away on its own.
+ */
+function drawLightningBolt(
+	scene: Phaser.Scene,
+	target: Phaser.Types.Math.Vector2Like,
+	color: number
+): Phaser.GameObjects.Graphics {
+	const startY = scene.cameras.main.worldView.y - 16;
+	const targetX = target.x ?? 0;
+	const targetY = target.y ?? 0;
+	const points: Phaser.Math.Vector2[] = [];
+	const segments = Math.max(4, Math.ceil((targetY - startY) / 12));
+	for (let i = 0; i <= segments; i++) {
+		const progress = i / segments;
+		// Wander more in the middle of the bolt than at either end.
+		const jitter = i === segments ? 0 : Phaser.Math.Between(-7, 7);
+		points.push(
+			new Phaser.Math.Vector2(
+				targetX + jitter * Math.sin(progress * Math.PI),
+				startY + (targetY - startY) * progress
+			)
+		);
+	}
+	const bolt = scene.add.graphics();
+	bolt.setDepth(config.effectDepth);
+	bolt.setBlendMode(Phaser.BlendModes.ADD);
+	bolt.lineStyle(5, color, 0.5);
+	bolt.strokePoints(points);
+	bolt.lineStyle(2, 0xffffff, 1);
+	bolt.strokePoints(points);
+	bolt.fillStyle(0xffffff, 0.8);
+	bolt.fillCircle(targetX, targetY, 6);
+	scene.tweens.add({
+		targets: bolt,
+		alpha: 0,
+		duration: 300,
+		ease: "Quad.easeIn",
+		onComplete: () => bolt.destroy(),
+	});
+	return bolt;
+}
+
+/**
+ * Flood the whole area of floor that the player is standing on with
+ * lightning. Areas are separated by holes and walls, so the only way to
+ * escape is to dash (or otherwise cross) into a different area before it
+ * strikes.
+ */
+export class StormStrike implements Behavior {
+	name: string;
+	#warnTime = 1300;
+	#strikeTime = 400;
+	#color = 0xfff27a;
+	#damage = 1;
+	#effect: Phaser.GameObjects.Graphics | undefined;
+	#tween: Phaser.Tweens.Tween | undefined;
+	#bolts: Phaser.GameObjects.Graphics[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
+
+	constructor(
+		name: string,
+		config?: {
+			// How long the area glows before the lightning comes down.
+			warnTime?: number;
+			// How long the area stays dangerous once it is struck.
+			strikeTime?: number;
+			color?: number;
+			damage?: number;
+		}
+	) {
+		this.name = name;
+		this.#warnTime = config?.warnTime ?? this.#warnTime;
+		this.#strikeTime = config?.strikeTime ?? this.#strikeTime;
+		this.#color = config?.color ?? this.#color;
+		this.#damage = config?.damage ?? this.#damage;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		const tiles = this.#getPlayerArea();
+		if (tiles.length < 1) {
+			goToNextState();
+			return;
+		}
+		const effect = sprite.scene.add.graphics();
+		// On the ground, under the player and monsters.
+		effect.setDepth(config.playerDepth - 1);
+		this.#effect = effect;
+		this.#tween = sprite.scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: this.#warnTime,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				// Flicker faster as the strike nears.
+				const pulse = 0.5 + 0.5 * Math.sin(progress * progress * Math.PI * 14);
+				effect.clear();
+				effect.fillStyle(this.#color, 0.08 + 0.22 * progress * pulse);
+				tiles.forEach((tile) => {
+					effect.fillRect(tile.pixelX, tile.pixelY, tile.width, tile.height);
+				});
+			},
+			onComplete: () => {
+				this.#strike(sprite, effect, tiles, goToNextState);
+			},
+		});
+	}
+
+	#strike(
+		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
+		effect: Phaser.GameObjects.Graphics,
+		tiles: Phaser.Tilemaps.Tile[],
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		const scene = sprite.scene;
+		scene.sound.play("rock-destroy");
+		scene.cameras.main.shake(250, 0.008);
+		vibrate(scene, 2, 250);
+
+		// Bolts land all over the area over a short time so it reads as a storm
+		// rather than a single strike.
+		const boltCount = Phaser.Math.Clamp(Math.ceil(tiles.length / 8), 3, 12);
+		Phaser.Utils.Array.Shuffle([...tiles])
+			.slice(0, boltCount)
+			.forEach((tile, index) => {
+				this.#timers.push(
+					scene.time.delayedCall(index * 30, () => {
+						this.#bolts.push(
+							drawLightningBolt(
+								scene,
+								{ x: tile.getCenterX(), y: tile.getCenterY() },
+								this.#color
+							)
+						);
+					})
+				);
+			});
+
+		const tileKeys = new Set(tiles.map((tile) => `${tile.x},${tile.y}`));
+		let hasHitPlayer = false;
+		this.#tween = scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: this.#strikeTime,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				effect.clear();
+				effect.fillStyle(0xffffff, 0.5 * (1 - progress));
+				tiles.forEach((tile) => {
+					effect.fillRect(tile.pixelX, tile.pixelY, tile.width, tile.height);
+				});
+				effect.fillStyle(this.#color, 0.35 * (1 - progress));
+				tiles.forEach((tile) => {
+					effect.fillRect(tile.pixelX, tile.pixelY, tile.width, tile.height);
+				});
+
+				if (hasHitPlayer) {
+					return;
+				}
+				const playerTile = this.#getPlayerTile();
+				if (playerTile && tileKeys.has(`${playerTile.x},${playerTile.y}`)) {
+					hasHitPlayer = true;
+					MainEvents.emit(Events.EnemyHitPlayer, {
+						source: sprite,
+						damage: this.#damage,
+					});
+				}
+			},
+			onComplete: () => {
+				this.#tween = undefined;
+				this.#removeEffect();
+				goToNextState();
+			},
+		});
+	}
+
+	#getPlayerTile(): Phaser.Tilemaps.Tile | null {
+		const player = getPlayerOrThrow();
+		const feet = getSpriteFeetPosition(player);
+		return (
+			TilemapLayer.get("Background")?.getTileAtWorldXY(
+				feet.x ?? 0,
+				feet.y ?? 0
+			) ?? null
+		);
+	}
+
+	#isFloor(tile: Phaser.Tilemaps.Tile | null): boolean {
+		if (!tile || !isTileWithPropertiesObject(tile)) {
+			return false;
+		}
+		return !tile.properties.collides && !tile.properties.isHole;
+	}
+
+	// All the floor tiles that the player could walk to from where they are,
+	// without leaving the room.
+	#getPlayerArea(): Phaser.Tilemaps.Tile[] {
+		const layer = TilemapLayer.get("Background");
+		const room = getActiveRoom();
+		if (!layer || !room) {
+			return [];
+		}
+		const left = layer.worldToTileX(room.x ?? 0) ?? 0;
+		const top = layer.worldToTileY(room.y ?? 0) ?? 0;
+		const right = left + Math.ceil((room.width ?? 0) / layer.tilemap.tileWidth);
+		const bottom =
+			top + Math.ceil((room.height ?? 0) / layer.tilemap.tileHeight);
+		const isInRoom = (x: number, y: number) =>
+			x >= left && x < right && y >= top && y < bottom;
+
+		// The player might be in the middle of crossing a hole, so start from
+		// the closest floor to them.
+		let start = this.#getPlayerTile();
+		if (start && !this.#isFloor(start)) {
+			const origin = start;
+			start =
+				layer
+					.getTilesWithin(origin.x - 2, origin.y - 2, 5, 5)
+					.filter((tile) => this.#isFloor(tile))
+					.sort(
+						(a, b) =>
+							Phaser.Math.Distance.Between(a.x, a.y, origin.x, origin.y) -
+							Phaser.Math.Distance.Between(b.x, b.y, origin.x, origin.y)
+					)[0] ?? null;
+		}
+		if (!start || !this.#isFloor(start) || !isInRoom(start.x, start.y)) {
+			return [];
+		}
+
+		const area: Phaser.Tilemaps.Tile[] = [];
+		const seen = new Set<string>([`${start.x},${start.y}`]);
+		const queue = [start];
+		while (queue.length > 0) {
+			const tile = queue.shift();
+			if (!tile) {
+				break;
+			}
+			area.push(tile);
+			[
+				[1, 0],
+				[-1, 0],
+				[0, 1],
+				[0, -1],
+			].forEach(([dx, dy]) => {
+				const x = tile.x + dx;
+				const y = tile.y + dy;
+				const key = `${x},${y}`;
+				if (seen.has(key) || !isInRoom(x, y)) {
+					return;
+				}
+				seen.add(key);
+				const next = layer.getTileAt(x, y);
+				if (next && this.#isFloor(next)) {
+					queue.push(next);
+				}
+			});
+		}
+		return area;
+	}
+
+	#removeEffect() {
+		this.#effect?.destroy();
+		this.#effect = undefined;
+	}
+
+	cleanUp(): void {
+		this.#tween?.remove();
+		this.#tween = undefined;
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#bolts.forEach((bolt) => bolt.destroy());
+		this.#bolts = [];
+		this.#removeEffect();
+	}
+}
+
+/**
+ * Mark the ground where the player is standing and then strike it with
+ * lightning.
+ */
+export class LightningBolt implements Behavior {
+	name: string;
+	#radius = 18;
+	#warnTime = 800;
+	#color = 0xfff27a;
+	#damage = 1;
+	#effect: Phaser.GameObjects.Graphics | undefined;
+	#tween: Phaser.Tweens.Tween | undefined;
+	#bolt: Phaser.GameObjects.Graphics | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			radius?: number;
+			warnTime?: number;
+			color?: number;
+			damage?: number;
+		}
+	) {
+		this.name = name;
+		this.#radius = config?.radius ?? this.#radius;
+		this.#warnTime = config?.warnTime ?? this.#warnTime;
+		this.#color = config?.color ?? this.#color;
+		this.#damage = config?.damage ?? this.#damage;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		const player = getPlayerOrThrow();
+		const feet = getSpriteFeetPosition(player);
+		const target = { x: feet.x ?? 0, y: feet.y ?? 0 };
+		const effect = sprite.scene.add.graphics();
+		// On the ground, under the player and monsters.
+		effect.setDepth(config.playerDepth - 1);
+		this.#effect = effect;
+		sprite.scene.sound.play("ice-charge", { volume: 0.4 });
+		this.#tween = sprite.scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: this.#warnTime,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				effect.clear();
+				effect.fillStyle(this.#color, 0.1 + 0.15 * progress);
+				effect.fillCircle(target.x, target.y, this.#radius);
+				// The inner circle fills the marker as the strike nears.
+				effect.fillStyle(this.#color, 0.35);
+				effect.fillCircle(target.x, target.y, this.#radius * progress);
+				effect.lineStyle(1, this.#color, 0.6 + 0.4 * progress);
+				effect.strokeCircle(target.x, target.y, this.#radius);
+			},
+			onComplete: () => {
+				this.#strike(sprite, effect, target, goToNextState);
+			},
+		});
+	}
+
+	#strike(
+		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
+		effect: Phaser.GameObjects.Graphics,
+		target: { x: number; y: number },
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		const scene = sprite.scene;
+		scene.sound.play("rock-destroy", { volume: 0.7 });
+		scene.cameras.main.shake(120, 0.004);
+		this.#bolt = drawLightningBolt(scene, target, this.#color);
+
+		const hitbox = getPlayerDamageHitboxOrThrow();
+		const distance = Phaser.Math.Distance.BetweenPoints(
+			target,
+			hitbox.body.center
+		);
+		const hitboxSize = Math.max(hitbox.body.halfWidth, hitbox.body.halfHeight);
+		if (distance <= this.#radius + hitboxSize) {
+			MainEvents.emit(Events.EnemyHitPlayer, {
+				source: sprite,
+				damage: this.#damage,
+			});
+		}
+
+		this.#tween = scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: 250,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				effect.clear();
+				effect.fillStyle(0xffffff, 0.6 * (1 - progress));
+				effect.fillCircle(target.x, target.y, this.#radius);
+				effect.lineStyle(2, this.#color, 1 - progress);
+				effect.strokeCircle(
+					target.x,
+					target.y,
+					this.#radius * (1 + 0.3 * progress)
+				);
+			},
+			onComplete: () => {
+				this.#tween = undefined;
+				this.#removeEffect();
+				goToNextState();
+			},
+		});
+	}
+
+	#removeEffect() {
+		this.#effect?.destroy();
+		this.#effect = undefined;
+	}
+
+	cleanUp(): void {
+		this.#tween?.remove();
+		this.#tween = undefined;
+		this.#bolt?.destroy();
+		this.#bolt = undefined;
+		this.#removeEffect();
+	}
+}
+
+/**
+ * Fly up out of sight, chase the player with a shadow, then lock on and slam
+ * down where the shadow is.
+ */
+export class DiveBomb implements Behavior {
+	name: string;
+	#riseHeight = 160;
+	#riseTime = 400;
+	#trackTime = 1400;
+	#trackSpeed = 130;
+	#lockTime = 500;
+	#fallTime = 180;
+	#radius = 28;
+	#damage = 1;
+	#color = 0xffffff;
+	#postAttackTime = 0;
+
+	#sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody | undefined;
+	#shadow: Phaser.GameObjects.Graphics | undefined;
+	#shadowPosition = { x: 0, y: 0 };
+	#isTracking = false;
+	#tweens: Phaser.Tweens.Tween[] = [];
+	#timers: Phaser.Time.TimerEvent[] = [];
+	#saved: { harmless: boolean; hittable: boolean; alpha: number } | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			// How long the shadow follows the player.
+			trackTime?: number;
+			// How fast the shadow follows the player in pixels per second.
+			trackSpeed?: number;
+			// How long the shadow stays still and flashes before the boss lands.
+			lockTime?: number;
+			// How far from the landing spot the player is hit.
+			radius?: number;
+			damage?: number;
+			// The color the shadow flashes when it locks on.
+			color?: number;
+			postAttackTime?: number;
+		}
+	) {
+		this.name = name;
+		this.#trackTime = config?.trackTime ?? this.#trackTime;
+		this.#trackSpeed = config?.trackSpeed ?? this.#trackSpeed;
+		this.#lockTime = config?.lockTime ?? this.#lockTime;
+		this.#radius = config?.radius ?? this.#radius;
+		this.#damage = config?.damage ?? this.#damage;
+		this.#color = config?.color ?? this.#color;
+		this.#postAttackTime = config?.postAttackTime ?? this.#postAttackTime;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		this.#sprite = sprite;
+		const scene = sprite.scene;
+		sprite.body.stop();
+		this.#saved = {
+			harmless: sprite.data.get(DataKeys.IsHarmless),
+			hittable: sprite.data.get(DataKeys.Hittable),
+			alpha: sprite.alpha,
+		};
+		sprite.data.set(DataKeys.IsHarmless, true);
+		sprite.data.set(DataKeys.Hittable, false);
+		// The body stays behind while the boss is in the air so that it doesn't
+		// bump into walls; it's put back where the boss lands.
+		sprite.body.enable = false;
+
+		// The distance from the body's center to the sprite's position, so we
+		// can put the body exactly where the shadow is when it lands.
+		const offset = {
+			x: sprite.x - sprite.body.center.x,
+			y: sprite.y - sprite.body.center.y,
+		};
+		this.#shadowPosition = {
+			x: sprite.body.center.x,
+			y: sprite.body.bottom - 4,
+		};
+		this.#shadow = scene.add.graphics();
+		this.#shadow.setDepth(config.playerDepth - 1);
+		this.#drawShadow(0.3, 0x000000);
+
+		scene.sound.play("wind", { volume: 0.6 });
+		this.#tweens.push(
+			scene.tweens.add({
+				targets: sprite,
+				y: sprite.y - this.#riseHeight,
+				alpha: 0,
+				duration: this.#riseTime,
+				ease: "Quad.easeIn",
+				onComplete: () => {
+					this.#isTracking = true;
+					this.#timers.push(
+						scene.time.delayedCall(this.#trackTime, () => {
+							this.#isTracking = false;
+							this.#lockOn(offset, goToNextState);
+						})
+					);
+				},
+			})
+		);
+	}
+
+	update(sprite: Phaser.GameObjects.Sprite): void {
+		if (!this.#isTracking) {
+			return;
+		}
+		const player = getPlayerOrThrow();
+		const feet = getSpriteFeetPosition(player);
+		const target = new Phaser.Math.Vector2(feet.x ?? 0, (feet.y ?? 0) + 4);
+		const position = new Phaser.Math.Vector2(this.#shadowPosition);
+		const step = (this.#trackSpeed * sprite.scene.game.loop.delta) / 1000;
+		if (position.distance(target) <= step) {
+			position.copy(target);
+		} else {
+			position.add(target.subtract(position).normalize().scale(step));
+		}
+		this.#shadowPosition = { x: position.x, y: position.y };
+		this.#drawShadow(0.5, 0x000000);
+	}
+
+	#lockOn(
+		offset: { x: number; y: number },
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		const sprite = this.#sprite;
+		if (!sprite) {
+			return;
+		}
+		const scene = sprite.scene;
+		scene.sound.play("ice-charge", { volume: 0.5 });
+		this.#tweens.push(
+			scene.tweens.addCounter({
+				from: 0,
+				to: 1,
+				duration: this.#lockTime,
+				onUpdate: (tween) => {
+					const progress = tween.getValue() ?? 0;
+					const flash = Math.sin(progress * Math.PI * 8) > 0;
+					this.#drawShadow(0.5 + 0.3 * progress, 0x000000, flash);
+				},
+				onComplete: () => {
+					this.#fall(offset, goToNextState);
+				},
+			})
+		);
+	}
+
+	#fall(
+		offset: { x: number; y: number },
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		const sprite = this.#sprite;
+		if (!sprite) {
+			return;
+		}
+		const scene = sprite.scene;
+		const landing = { ...this.#shadowPosition };
+		// The shadow is at the boss's feet but we line up its body's center.
+		const bodyCenterY = landing.y - sprite.body.halfHeight + 4;
+		sprite.setPosition(
+			landing.x + offset.x,
+			bodyCenterY + offset.y - this.#riseHeight
+		);
+		sprite.setAlpha(this.#saved?.alpha ?? 1);
+		this.#tweens.push(
+			scene.tweens.add({
+				targets: sprite,
+				y: bodyCenterY + offset.y,
+				duration: this.#fallTime,
+				ease: "Quad.easeIn",
+				onComplete: () => {
+					this.#land(landing, goToNextState);
+				},
+			})
+		);
+	}
+
+	#land(
+		landing: { x: number; y: number },
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		const sprite = this.#sprite;
+		if (!sprite) {
+			return;
+		}
+		const scene = sprite.scene;
+		this.#restore();
+		scene.sound.play("rock-destroy", { volume: 0.8 });
+		scene.cameras.main.shake(300, 0.012);
+		vibrate(scene, 2, 300);
+
+		const hitbox = getPlayerDamageHitboxOrThrow();
+		const distance = Phaser.Math.Distance.BetweenPoints(
+			landing,
+			hitbox.body.center
+		);
+		const hitboxSize = Math.max(hitbox.body.halfWidth, hitbox.body.halfHeight);
+		if (distance <= this.#radius + hitboxSize) {
+			MainEvents.emit(Events.EnemyHitPlayer, {
+				source: sprite,
+				damage: this.#damage,
+			});
+		}
+
+		// A ring of dust shows how far the impact reached.
+		const ring = scene.add.graphics();
+		ring.setDepth(config.playerDepth - 1);
+		this.#tweens.push(
+			scene.tweens.addCounter({
+				from: 0,
+				to: 1,
+				duration: 300,
+				onUpdate: (tween) => {
+					const progress = tween.getValue() ?? 0;
+					ring.clear();
+					ring.lineStyle(3, 0xffffff, 0.8 * (1 - progress));
+					ring.strokeEllipse(
+						landing.x,
+						landing.y,
+						this.#radius * 2 * (0.5 + progress),
+						this.#radius * (0.5 + progress)
+					);
+				},
+				onComplete: () => ring.destroy(),
+			})
+		);
+
+		this.#timers.push(
+			scene.time.delayedCall(this.#postAttackTime, () => goToNextState())
+		);
+	}
+
+	#drawShadow(alpha: number, color: number, flash = false): void {
+		const shadow = this.#shadow;
+		if (!shadow) {
+			return;
+		}
+		const { x, y } = this.#shadowPosition;
+		shadow.clear();
+		shadow.fillStyle(color, alpha);
+		shadow.fillEllipse(x, y, 36, 14);
+		if (flash) {
+			shadow.lineStyle(2, this.#color, 1);
+			shadow.strokeEllipse(x, y, this.#radius * 2, this.#radius);
+		}
+	}
+
+	// Put the boss back to normal: on the ground, solid, and dangerous.
+	#restore(): void {
+		const sprite = this.#sprite;
+		this.#shadow?.destroy();
+		this.#shadow = undefined;
+		if (!sprite?.body || !this.#saved) {
+			return;
+		}
+		sprite.setAlpha(this.#saved.alpha);
+		sprite.data.set(DataKeys.IsHarmless, this.#saved.harmless);
+		sprite.data.set(DataKeys.Hittable, this.#saved.hittable);
+		sprite.body.enable = true;
+		sprite.body.reset(sprite.x, sprite.y);
+		this.#saved = undefined;
+	}
+
+	cleanUp(): void {
+		this.#isTracking = false;
+		this.#tweens.forEach((tween) => tween.remove());
+		this.#tweens = [];
+		this.#timers.forEach((timer) => timer.remove());
+		this.#timers = [];
+		this.#restore();
 	}
 }
 

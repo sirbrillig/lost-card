@@ -5,10 +5,24 @@ import {
 	WaitForActive,
 	Roar,
 	RandomlyWalk,
-	SwoopAttack,
+	DiveBomb,
+	StormStrike,
+	LightningBolt,
+	Telegraph,
+	Tired,
 } from "../lib/behaviors";
-import { act, loop, once, seq, tree } from "../lib/behaviorTree";
+import {
+	type Creator,
+	act,
+	cycle,
+	loop,
+	once,
+	seq,
+	tree,
+} from "../lib/behaviorTree";
 import { BaseMonster } from "./BaseMonster";
+
+const stormColor = 0xfff27a;
 
 export class CloudBoss extends BaseMonster {
 	hitPoints: number = 60;
@@ -101,12 +115,6 @@ export class CloudBoss extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		const swoop = act(SwoopAttack, {
-			awareDistance: 600,
-			speed: 250,
-			maxSpeed: 850,
-			followTime: 2000,
-		});
 		return tree(
 			state,
 			loop(
@@ -114,15 +122,64 @@ export class CloudBoss extends BaseMonster {
 					"intro",
 					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
 				),
-				swoop,
-				swoop,
-				swoop,
-				act(RandomlyWalk, {
-					speed: 30,
-					minWalkTime: 2200,
-					maxWalkTime: 3000,
-				})
+				this.#createPhaseOneCycle()
 			)
+		);
+	}
+
+	#createPhaseOneCycle(): Creator {
+		return seq(
+			act(RandomlyWalk, {
+				speed: 30,
+				minWalkTime: 1000,
+				maxWalkTime: 2000,
+			}),
+			cycle(
+				this.#createDiveBombs(),
+				this.#createStormStrike(),
+				this.#createLightningVolley()
+			)
+		);
+	}
+
+	#createDiveBombs(): Creator {
+		const dive = act(DiveBomb, { color: stormColor, postAttackTime: 400 });
+		return seq(
+			dive,
+			dive,
+			dive,
+			act(Tired, { duration: 1500, pushable: false, statusIcon: 0 })
+		);
+	}
+
+	// The whole area the player is standing in is struck, so the only way to
+	// avoid it is to dash across a hole to another one.
+	#createStormStrike(): Creator {
+		return seq(
+			act(Telegraph, {
+				duration: 900,
+				squash: -0.2,
+				shake: 1,
+				charge: stormColor,
+				sound: "ice-charge",
+			}),
+			act(StormStrike, { warnTime: 1300, color: stormColor }),
+			act(Tired, { duration: 1600, pushable: false, statusIcon: 0 })
+		);
+	}
+
+	// The last bolt is big enough that it's easiest to dash away from it.
+	#createLightningVolley(): Creator {
+		return seq(
+			act(Telegraph, {
+				duration: 600,
+				squash: -0.2,
+				charge: stormColor,
+			}),
+			act(LightningBolt, { radius: 18, warnTime: 800, color: stormColor }),
+			act(LightningBolt, { radius: 18, warnTime: 800, color: stormColor }),
+			act(LightningBolt, { radius: 40, warnTime: 700, color: stormColor }),
+			act(Tired, { duration: 1300 })
 		);
 	}
 }
