@@ -4304,12 +4304,23 @@ function drawLightningBolt(
  * escape is to dash (or otherwise cross) into a different area before it
  * strikes.
  */
+type RoomTileBounds = {
+	layer: Phaser.Tilemaps.TilemapLayer;
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+};
+
 export class StormStrike implements Behavior {
 	name: string;
 	#warnTime = 1300;
 	#strikeTime = 400;
 	#color = 0xfff27a;
 	#damage = 1;
+	#spareOneArea = false;
+	// How close an area must be for it to be picked as the safe one.
+	#safeAreaReach = 120;
 	#effect: Phaser.GameObjects.Graphics | undefined;
 	#tween: Phaser.Tweens.Tween | undefined;
 	#bolts: Phaser.GameObjects.Graphics[] = [];
@@ -4324,6 +4335,9 @@ export class StormStrike implements Behavior {
 			strikeTime?: number;
 			color?: number;
 			damage?: number;
+			// Strike every area of floor in the room except one near the player
+			// that they must escape to.
+			spareOneArea?: boolean;
 		}
 	) {
 		this.name = name;
@@ -4331,6 +4345,7 @@ export class StormStrike implements Behavior {
 		this.#strikeTime = config?.strikeTime ?? this.#strikeTime;
 		this.#color = config?.color ?? this.#color;
 		this.#damage = config?.damage ?? this.#damage;
+		this.#spareOneArea = config?.spareOneArea ?? this.#spareOneArea;
 	}
 
 	init(
@@ -4340,7 +4355,9 @@ export class StormStrike implements Behavior {
 		if (!isDynamicSprite(sprite)) {
 			throw new Error("Could not update monster");
 		}
-		const tiles = this.#getPlayerArea();
+		const tiles = this.#spareOneArea
+			? this.#getAllButOneArea()
+			: this.#getPlayerArea();
 		if (tiles.length < 1) {
 			goToNextState();
 			return;
@@ -4382,7 +4399,7 @@ export class StormStrike implements Behavior {
 
 		// Bolts land all over the area over a short time so it reads as a storm
 		// rather than a single strike.
-		const boltCount = Phaser.Math.Clamp(Math.ceil(tiles.length / 8), 3, 12);
+		const boltCount = Phaser.Math.Clamp(Math.ceil(tiles.length / 8), 3, 20);
 		Phaser.Utils.Array.Shuffle([...tiles])
 			.slice(0, boltCount)
 			.forEach((tile, index) => {
@@ -4455,41 +4472,30 @@ export class StormStrike implements Behavior {
 		return !tile.properties.collides && !tile.properties.isHole;
 	}
 
-	// All the floor tiles that the player could walk to from where they are,
-	// without leaving the room.
-	#getPlayerArea(): Phaser.Tilemaps.Tile[] {
+	#getRoomTileBounds(): RoomTileBounds | undefined {
 		const layer = TilemapLayer.get("Background");
 		const room = getActiveRoom();
 		if (!layer || !room) {
-			return [];
+			return undefined;
 		}
 		const left = layer.worldToTileX(room.x ?? 0) ?? 0;
 		const top = layer.worldToTileY(room.y ?? 0) ?? 0;
-		const right = left + Math.ceil((room.width ?? 0) / layer.tilemap.tileWidth);
-		const bottom =
-			top + Math.ceil((room.height ?? 0) / layer.tilemap.tileHeight);
-		const isInRoom = (x: number, y: number) =>
-			x >= left && x < right && y >= top && y < bottom;
+		return {
+			layer,
+			left,
+			top,
+			right: left + Math.ceil((room.width ?? 0) / layer.tilemap.tileWidth),
+			bottom: top + Math.ceil((room.height ?? 0) / layer.tilemap.tileHeight),
+		};
+	}
 
-		// The player might be in the middle of crossing a hole, so start from
-		// the closest floor to them.
-		let start = this.#getPlayerTile();
-		if (start && !this.#isFloor(start)) {
-			const origin = start;
-			start =
-				layer
-					.getTilesWithin(origin.x - 2, origin.y - 2, 5, 5)
-					.filter((tile) => this.#isFloor(tile))
-					.sort(
-						(a, b) =>
-							Phaser.Math.Distance.Between(a.x, a.y, origin.x, origin.y) -
-							Phaser.Math.Distance.Between(b.x, b.y, origin.x, origin.y)
-					)[0] ?? null;
-		}
-		if (!start || !this.#isFloor(start) || !isInRoom(start.x, start.y)) {
-			return [];
-		}
-
+	// All the floor tiles that could be walked to from `start` without leaving
+	// the room.
+	#getAreaFrom(
+		start: Phaser.Tilemaps.Tile,
+		bounds: RoomTileBounds
+	): Phaser.Tilemaps.Tile[] {
+		const { layer, left, top, right, bottom } = bounds;
 		const area: Phaser.Tilemaps.Tile[] = [];
 		const seen = new Set<string>([`${start.x},${start.y}`]);
 		const queue = [start];
@@ -4508,7 +4514,7 @@ export class StormStrike implements Behavior {
 				const x = tile.x + dx;
 				const y = tile.y + dy;
 				const key = `${x},${y}`;
-				if (seen.has(key) || !isInRoom(x, y)) {
+				if (seen.has(key) || x < left || x >= right || y < top || y >= bottom) {
 					return;
 				}
 				seen.add(key);
@@ -4519,6 +4525,105 @@ export class StormStrike implements Behavior {
 			});
 		}
 		return area;
+	}
+
+	// The floor tile the player is on, or the closest one if they are in the
+	// middle of crossing a hole.
+	#getPlayerFloorTile(
+		bounds: RoomTileBounds
+	): Phaser.Tilemaps.Tile | undefined {
+		const origin = this.#getPlayerTile();
+		if (!origin) {
+			return undefined;
+		}
+		if (this.#isFloor(origin)) {
+			return origin;
+		}
+		return bounds.layer
+			.getTilesWithin(origin.x - 2, origin.y - 2, 5, 5)
+			.filter((tile) => this.#isFloor(tile))
+			.sort(
+				(a, b) =>
+					Phaser.Math.Distance.Between(a.x, a.y, origin.x, origin.y) -
+					Phaser.Math.Distance.Between(b.x, b.y, origin.x, origin.y)
+			)[0];
+	}
+
+	#getPlayerArea(): Phaser.Tilemaps.Tile[] {
+		const bounds = this.#getRoomTileBounds();
+		if (!bounds) {
+			return [];
+		}
+		const start = this.#getPlayerFloorTile(bounds);
+		if (!start) {
+			return [];
+		}
+		return this.#getAreaFrom(start, bounds);
+	}
+
+	// Every area except one the player can reach in time: one beside the
+	// player's area and close to them.
+	#getAllButOneArea(): Phaser.Tilemaps.Tile[] {
+		const bounds = this.#getRoomTileBounds();
+		if (!bounds) {
+			return [];
+		}
+		const { layer, left, top, right, bottom } = bounds;
+		const areas: Phaser.Tilemaps.Tile[][] = [];
+		const seen = new Set<Phaser.Tilemaps.Tile>();
+		layer
+			.getTilesWithin(left, top, right - left, bottom - top)
+			.forEach((tile) => {
+				if (seen.has(tile) || !this.#isFloor(tile)) {
+					return;
+				}
+				const area = this.#getAreaFrom(tile, bounds);
+				area.forEach((areaTile) => seen.add(areaTile));
+				areas.push(area);
+			});
+
+		const playerTile = this.#getPlayerFloorTile(bounds);
+		const playerArea = areas.find(
+			(area) => playerTile && area.includes(playerTile)
+		);
+		// The dash only goes in straight lines so the safe area must be beside
+		// the player's area, not diagonal to it.
+		const playerRows = new Set(playerArea?.map((tile) => tile.y));
+		const playerColumns = new Set(playerArea?.map((tile) => tile.x));
+		const feet = getSpriteFeetPosition(getPlayerOrThrow());
+		const others = areas
+			.filter((area) => area !== playerArea)
+			.filter(
+				(area) =>
+					!playerArea ||
+					area.some(
+						(tile) => playerRows.has(tile.y) || playerColumns.has(tile.x)
+					)
+			)
+			.map((area) => ({
+				area,
+				distance: Math.min(
+					...area.map((tile) =>
+						Phaser.Math.Distance.Between(
+							tile.getCenterX(),
+							tile.getCenterY(),
+							feet.x ?? 0,
+							feet.y ?? 0
+						)
+					)
+				),
+			}))
+			.sort((a, b) => a.distance - b.distance);
+		if (others.length < 1) {
+			return [];
+		}
+		const reachable = others.filter(
+			({ distance }) => distance <= this.#safeAreaReach
+		);
+		const safeArea = (
+			reachable.length > 0 ? Phaser.Utils.Array.GetRandom(reachable) : others[0]
+		).area;
+		return areas.filter((area) => area !== safeArea).flat();
 	}
 
 	#removeEffect() {
