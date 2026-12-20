@@ -2,6 +2,7 @@ import type { Behavior } from "./Behavior";
 import {
 	Check,
 	Do,
+	InDarkness,
 	Inverter,
 	Once,
 	Parallel,
@@ -155,6 +156,13 @@ export function check(condition: () => boolean): Creator {
  */
 export function run(action: () => void): Creator {
 	return () => new Do(nodeName, action);
+}
+
+/**
+ * Run children in order with the room dark, turning the lights back on after.
+ */
+export function dark(...creators: Creator[]): Creator {
+	return () => new InDarkness(nodeName, { creator: seq(...creators) });
 }
 
 /**

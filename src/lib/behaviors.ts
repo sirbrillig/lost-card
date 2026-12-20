@@ -6741,26 +6741,65 @@ export class Repeat implements Behavior {
 	}
 }
 
-export class ToggleRoomDark implements Behavior {
+/**
+ * Darken the room (so the player can only see what's near them) while the
+ * child runs. The lights come back on when it finishes or is interrupted, eg:
+ * if the monster dies or the player leaves the room.
+ */
+export class InDarkness implements Behavior {
 	name: string;
-	#shouldBeDark: boolean;
+	#creator: () => Behavior;
+	#behavior: Behavior | undefined;
+	#goToNextState: BehaviorCompleteCallback;
+	#sprite: Phaser.GameObjects.Sprite;
+	#enemyManager: EnemyManager;
 
-	constructor(name: string, shouldBeDark: boolean) {
+	constructor(
+		name: string,
+		config: {
+			creator: () => Behavior;
+		}
+	) {
 		this.name = name;
-		this.#shouldBeDark = shouldBeDark;
+		this.#creator = config.creator;
 	}
 
 	init(
-		_sprite: Phaser.GameObjects.Sprite,
-		goToNextState: BehaviorCompleteCallback
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback,
+		enemyManager: EnemyManager
 	): void {
-		MainEvents.emit(
-			this.#shouldBeDark ? Events.MakeRoomDark : Events.MakeRoomLight
+		this.#sprite = sprite;
+		this.#enemyManager = enemyManager;
+		this.#goToNextState = goToNextState;
+		MainEvents.emit(Events.MakeRoomDark);
+		this.#behavior = this.#creator();
+		this.#behavior.init(
+			this.#sprite,
+			this.#behaviorFinished.bind(this),
+			this.#enemyManager
 		);
-		goToNextState();
 	}
 
-	cleanUp() {
+	#behaviorFinished(success: boolean = true): void {
+		this.cleanUp();
+		this.#goToNextState(success);
+	}
+
+	update(): void {
+		this.#behavior?.update?.(
+			this.#sprite,
+			this.#behaviorFinished.bind(this),
+			this.#enemyManager
+		);
+	}
+
+	cleanUp(): void {
+		if (!this.#behavior) {
+			return;
+		}
+		this.#behavior.cleanUp?.(this.#sprite, this.#enemyManager);
+		this.#behavior = undefined;
 		MainEvents.emit(Events.MakeRoomLight);
 	}
 }

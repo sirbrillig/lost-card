@@ -1,5 +1,5 @@
-import { DataKeys, hasXandY, ObjectWithXandY } from "../lib/shared";
-import { getMap, getActiveRoom } from "../lib/components";
+import { DataKeys, hasXandY } from "../lib/shared";
+import { getMap } from "../lib/components";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
 	WaitForActive,
@@ -11,15 +11,27 @@ import {
 	FireWall,
 	Leap,
 	FollowPlayer,
-	ToggleRoomDark,
 } from "../lib/behaviors";
+import {
+	type Creator,
+	act,
+	dark,
+	loop,
+	once,
+	run,
+	seq,
+	tree,
+} from "../lib/behaviorTree";
 import { BaseMonster } from "./BaseMonster";
 
 export class SpiritBoss extends BaseMonster {
 	hitPoints: number = 80;
 	primaryColor = 0x23a487;
 	isBoss = true;
-	#previousPosition: ObjectWithXandY;
+	// Where to leap back to after leaping to the alcove. Leap keeps a reference
+	// to this so it is updated in place.
+	#homePosition = { x: 0, y: 0 };
+	#isInAlcove = false;
 
 	constructor(
 		scene: Phaser.Scene,
@@ -40,7 +52,7 @@ export class SpiritBoss extends BaseMonster {
 	}
 
 	getInitialState() {
-		return "initial";
+		return "main";
 	}
 
 	initSprites() {
@@ -93,98 +105,79 @@ export class SpiritBoss extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state);
-			case "roar1":
-				this.nextState = "walk";
-				return new Roar(state);
-			case "walk":
-				this.nextState = "jumpOut";
-				return new RandomlyWalk(state, {
-					speed: 60,
-					minWalkTime: 1000,
-					maxWalkTime: 4000,
-				});
-			case "jumpOut":
-				this.nextState = "fireWall1";
-				this.#previousPosition = { x: this.x, y: this.y };
-				const activeRoom = getActiveRoom();
-				if (!activeRoom) {
-					throw new Error("No active room");
-				}
-				const map = getMap();
-				const jumpTarget = map.findObject(
-					"MetaObjects",
-					(obj) => obj.name === "SKJumpTarget"
-				);
-				if (!jumpTarget || !hasXandY(jumpTarget)) {
-					throw new Error("cannot find jump target");
-				}
-				return new Leap(state, {
-					targetPosition: jumpTarget,
-				});
-			case "fireWall1":
-				this.nextState = "fireWall2";
-				return new FireWall(state, {
-					postAttackTime: 1000,
-					direction: "right",
-					colorTint: this.primaryColor,
-				});
-			case "fireWall2":
-				this.nextState = "jumpIn";
-				return new FireWall(state, {
-					postAttackTime: 6000,
-					direction: "left",
-					colorTint: this.primaryColor,
-				});
-			case "jumpIn":
-				this.nextState = "idleBeforeDark";
-				return new Leap(state, {
-					targetPosition: this.#previousPosition,
-				});
-			case "idleBeforeDark":
-				this.nextState = "darkness";
-				return new Idle(state, "down", 1500);
-			case "darkness":
-				this.nextState = "teleport";
-				return new ToggleRoomDark(state, true);
-			case "teleport":
-				this.nextState = "moveToward";
-				return new RandomTeleport(state);
-			case "moveToward":
-				this.nextState = "idleBeforeAttack";
-				return new FollowPlayer(state, {
-					stopWhenCloseDistance: 35,
-					speed: 20,
-				});
-			case "idleBeforeAttack":
-				this.nextState = "attack1";
-				return new Idle(state, "down", 2200);
-			case "attack1":
-				this.nextState = "attack2";
-				return new SlashTowardPlayer(state, 140);
-			case "attack2":
-				this.nextState = "idleBeforeLastAttack";
-				return new SlashTowardPlayer(state, 140);
-			case "idleBeforeLastAttack":
-				this.nextState = "attack3";
-				return new Idle(state, "down", 600);
-			case "attack3":
-				this.nextState = "darknessUndo";
-				return new SlashTowardPlayer(state, 140);
-			case "darknessUndo":
-				this.nextState = "idleAfterDarkness";
-				return new ToggleRoomDark(state, false);
-			case "idleAfterDarkness":
-				this.nextState = "walk";
-				return new Idle(state, "down", 3200);
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
+				),
+				act(RandomlyWalk, { speed: 60, minWalkTime: 1000, maxWalkTime: 4000 }),
+				this.#createFireWalls(),
+				act(Idle, "down", 1500),
+				this.#createAmbush(),
+				act(Idle, "down", 3200)
+			)
+		);
+	}
+
+	/**
+	 * Leap into the alcove at the top of the room, out of reach, and send walls
+	 * of flame across the whole room. The player can only get through them
+	 * with the spirit card.
+	 */
+	#createFireWalls(): Creator {
+		return seq(
+			run(() => {
+				this.#homePosition.x = this.x;
+				this.#homePosition.y = this.y;
+				this.#isInAlcove = true;
+			}),
+			act(Leap, { targetPosition: this.#getJumpTarget() }),
+			act(FireWall, {
+				postAttackTime: 1000,
+				direction: "right",
+				colorTint: this.primaryColor,
+			}),
+			act(FireWall, {
+				postAttackTime: 6000,
+				direction: "left",
+				colorTint: this.primaryColor,
+			}),
+			run(() => {
+				this.#isInAlcove = false;
+			}),
+			act(Leap, { targetPosition: this.#homePosition })
+		);
+	}
+
+	/**
+	 * In the dark, teleport somewhere, creep up on the player, and slash.
+	 */
+	#createAmbush(): Creator {
+		return dark(
+			act(RandomTeleport),
+			act(FollowPlayer, { stopWhenCloseDistance: 35, speed: 20 }),
+			act(Idle, "down", 2200),
+			act(SlashTowardPlayer, 140),
+			act(SlashTowardPlayer, 140),
+			act(Idle, "down", 600),
+			act(SlashTowardPlayer, 140)
+		);
+	}
+
+	#getJumpTarget(): { x: number; y: number } {
+		const jumpTarget = getMap().findObject(
+			"MetaObjects",
+			(obj) => obj.name === "SKJumpTarget"
+		);
+		if (!jumpTarget || !hasXandY(jumpTarget)) {
+			throw new Error("cannot find jump target");
 		}
+		return { x: jumpTarget.x, y: jumpTarget.y };
 	}
 
 	isHittable(): boolean {
-		const invincibleStates = ["initial", "roar", "fireWall"];
-		return !invincibleStates.includes(this.getCurrentState() ?? "");
+		return !this.#isInAlcove;
 	}
 }
