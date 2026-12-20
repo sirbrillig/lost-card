@@ -3761,6 +3761,7 @@ export class DashTowardPlayer implements Behavior {
 	#previousDistance: number;
 	#doNotStop: boolean = false;
 	#stopOnWall: boolean = false;
+	#finishOnArrival: boolean = false;
 	#getTargetPosition: () => { x: number; y: number } | undefined;
 	#targetPosition: { x: number; y: number } | undefined = undefined;
 	#dashVelocity: { x: number; y: number } = { x: 0, y: 0 };
@@ -3776,6 +3777,9 @@ export class DashTowardPlayer implements Behavior {
 			postAttackTime?: number;
 			doNotStop?: boolean;
 			stopOnWall?: boolean;
+			// Finish as soon as the target is reached rather than waiting out
+			// `postAttackTime` (which becomes a time limit).
+			finishOnArrival?: boolean;
 			targetPosition?:
 				{ x: number; y: number } | (() => { x: number; y: number } | undefined);
 		}
@@ -3790,6 +3794,7 @@ export class DashTowardPlayer implements Behavior {
 				: () => targetPosition;
 		this.#doNotStop = options?.doNotStop ?? false;
 		this.#stopOnWall = options?.stopOnWall ?? false;
+		this.#finishOnArrival = options?.finishOnArrival ?? false;
 	}
 
 	init(
@@ -3863,12 +3868,18 @@ export class DashTowardPlayer implements Behavior {
 			distance > this.#previousDistance
 		) {
 			sprite.body.stop();
+			if (this.#finishOnArrival) {
+				this.#finish(sprite, goToNextState, true);
+			}
 			return;
 		}
 
 		// If you reach the target, stop.
 		if (distance < 5 && !this.#doNotStop) {
 			sprite.body.stop();
+			if (this.#finishOnArrival) {
+				this.#finish(sprite, goToNextState, true);
+			}
 			return;
 		}
 

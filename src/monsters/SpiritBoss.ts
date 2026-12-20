@@ -1,5 +1,5 @@
-import { DataKeys, hasXandY } from "../lib/shared";
-import { getMap } from "../lib/components";
+import { DataKeys, hasXandY, isTileWithPropertiesObject } from "../lib/shared";
+import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
 	WaitForActive,
@@ -42,6 +42,9 @@ const firstFloorRow = 4;
 const lastFloorRow = 12;
 const gapSize = 3;
 
+// How far past the player a spectral dash tries to go.
+const dashOvershoot = 50;
+
 export class SpiritBoss extends BaseMonster {
 	hitPoints: number = 110;
 	primaryColor = 0x23a487;
@@ -50,6 +53,12 @@ export class SpiritBoss extends BaseMonster {
 	// to this so it is updated in place.
 	#homePosition = { x: 0, y: 0 };
 	#isInAlcove = false;
+	// While dashing as a ghost the boss passes through the walls inside the
+	// room (but not its outer walls).
+	#isPhasing = false;
+	// The first row of the last gap in a flame wall, so the next gap can be
+	// somewhere else.
+	#previousGapStart: number | undefined;
 
 	constructor(
 		scene: Phaser.Scene,
@@ -177,10 +186,11 @@ export class SpiritBoss extends BaseMonster {
 			act(RandomlyWalk, { speed: 70, minWalkTime: 600, maxWalkTime: 1200 }),
 			random(
 				{ avoidRepeatKey: "spirit-phase-two-attack" },
-				this.#createWallGauntlet(),
-				this.#createSpectralDash(4, 240, 300),
-				this.#createBlinkAmbush(),
-				this.#createSoulBurst()
+				// The gauntlet is long so it shouldn't come up too often.
+				{ weight: 1, creator: this.#createWallGauntlet() },
+				{ weight: 2, creator: this.#createSpectralDash(4, 240, 300) },
+				{ weight: 2, creator: this.#createBlinkAmbush() },
+				{ weight: 3, creator: this.#createSoulBurst() }
 			)
 		);
 	}
@@ -260,17 +270,29 @@ export class SpiritBoss extends BaseMonster {
 		});
 	}
 
+	/**
+	 * A random gap that doesn't overlap the previous one, so the player can't
+	 * stay in the same place for consecutive walls.
+	 */
 	#getRandomGap(): number[] {
-		const start = Phaser.Math.Between(
-			firstFloorRow,
-			lastFloorRow - gapSize + 1
+		const starts = Array.from(
+			{ length: lastFloorRow - gapSize - firstFloorRow + 2 },
+			(_, i) => firstFloorRow + i
+		).filter(
+			(start) =>
+				this.#previousGapStart === undefined ||
+				Math.abs(start - this.#previousGapStart) >= gapSize
 		);
+		const start = Phaser.Utils.Array.GetRandom(starts);
+		this.#previousGapStart = start;
 		return Array.from({ length: gapSize }, (_, i) => start + i);
 	}
 
 	/**
 	 * Fade into a ghost and dash through the player `count` times, crouching
 	 * briefly before each so the player can sidestep (or use the spirit card).
+	 * As a ghost it passes through the walls inside the room, so the player
+	 * can't hide behind them.
 	 * The first crouch is a little longer. Afterward the boss is solid again
 	 * and needs to rest.
 	 */
@@ -282,18 +304,14 @@ export class SpiritBoss extends BaseMonster {
 					squash: 0.2,
 					flashColor: this.primaryColor,
 				}),
-				// Keep going past the player but stop at a wall rather than sliding
-				// along it (which made it easy to dodge by standing by one).
-				// `stopOnWall` fails when the dash doesn't hit a wall, which is fine.
-				sel(
-					act(DashTowardPlayer, {
-						speed,
-						postAttackTime: 700,
-						doNotStop: true,
-						stopOnWall: true,
-					}),
-					run(() => undefined)
-				)
+				// Dash through the player (and any walls in the way) to an open spot
+				// on the other side.
+				act(DashTowardPlayer, {
+					speed,
+					postAttackTime: 1500,
+					finishOnArrival: true,
+					targetPosition: () => this.#getDashTarget(),
+				})
 			);
 		return seq(
 			act(Telegraph, {
@@ -302,7 +320,10 @@ export class SpiritBoss extends BaseMonster {
 				flashColor: 0xffffff,
 				sound: "holy",
 			}),
-			run(() => this.setAlpha(0.5)),
+			run(() => {
+				this.setAlpha(0.5);
+				this.#isPhasing = true;
+			}),
 			// Always become solid again, even if a dash fails.
 			sel(
 				seq(
@@ -311,7 +332,10 @@ export class SpiritBoss extends BaseMonster {
 				),
 				run(() => undefined)
 			),
-			run(() => this.setAlpha(1)),
+			run(() => {
+				this.setAlpha(1);
+				this.#isPhasing = false;
+			}),
 			act(Tired, { duration: 1300, pushable: false })
 		);
 	}
@@ -423,5 +447,114 @@ export class SpiritBoss extends BaseMonster {
 
 	isHittable(): boolean {
 		return !this.#isInAlcove;
+	}
+
+	doesCollideWithTile(
+		tile: Phaser.Tilemaps.Tile | Phaser.Types.Physics.Arcade.GameObjectWithBody
+	): boolean {
+		if (!this.#isPhasing || !(tile instanceof Phaser.Tilemaps.Tile)) {
+			return true;
+		}
+		const bounds = this.#getRoomTileBounds();
+		return (
+			!bounds ||
+			tile.x <= bounds.left ||
+			tile.x >= bounds.right ||
+			tile.y <= bounds.top ||
+			tile.y >= bounds.bottom
+		);
+	}
+
+	/**
+	 * The tiles on the edges of the room (inclusive).
+	 */
+	#getRoomTileBounds():
+		{ left: number; top: number; right: number; bottom: number } | undefined {
+		const room = getActiveRoom();
+		if (!room?.x || !room.y || !room.width || !room.height) {
+			return undefined;
+		}
+		const map = getMap();
+		const left = Math.floor(room.x / map.tileWidth);
+		const top = Math.floor(room.y / map.tileHeight);
+		return {
+			left,
+			top,
+			right: left + Math.floor(room.width / map.tileWidth) - 1,
+			bottom: top + Math.floor(room.height / map.tileHeight) - 1,
+		};
+	}
+
+	/**
+	 * Somewhere a little past the player (in the direction the boss would
+	 * dash) where the boss fits without overlapping a wall, so passing through
+	 * walls never leaves it stuck in one.
+	 */
+	#getDashTarget(): { x: number; y: number } {
+		const player = getPlayerOrThrow();
+		const target = player.body.center;
+		if (!this.body) {
+			return target;
+		}
+		const start = this.body.center;
+		const distance = Phaser.Math.Distance.BetweenPoints(start, target);
+		if (distance < 1) {
+			return target;
+		}
+		const direction = {
+			x: (target.x - start.x) / distance,
+			y: (target.y - start.y) / distance,
+		};
+		// From past the player back to where the boss started (which is open).
+		for (let along = distance + dashOvershoot; along >= 0; along -= 4) {
+			const point = {
+				x: start.x + direction.x * along,
+				y: start.y + direction.y * along,
+			};
+			if (this.#canStandAt(point)) {
+				return point;
+			}
+		}
+		return target;
+	}
+
+	#canStandAt(center: { x: number; y: number }): boolean {
+		if (!this.body) {
+			return false;
+		}
+		const map = getMap();
+		const bounds = this.#getRoomTileBounds();
+		if (!bounds) {
+			return false;
+		}
+		const halfWidth = this.body.width / 2;
+		const halfHeight = this.body.height / 2;
+		const left = map.worldToTileX(center.x - halfWidth) ?? 0;
+		const right = map.worldToTileX(center.x + halfWidth) ?? 0;
+		const top = map.worldToTileY(center.y - halfHeight) ?? 0;
+		const bottom = map.worldToTileY(center.y + halfHeight) ?? 0;
+		for (let x = left; x <= right; x++) {
+			for (let y = top; y <= bottom; y++) {
+				if (
+					x <= bounds.left ||
+					x >= bounds.right ||
+					y <= bounds.top ||
+					y >= bounds.bottom
+				) {
+					return false;
+				}
+				const background = map.getTileAt(x, y, true, "Background");
+				const stuff = map.getTileAt(x, y, false, "Stuff");
+				if (
+					!background ||
+					(isTileWithPropertiesObject(background) &&
+						(background.properties.collides || background.properties.isLava)) ||
+					stuff?.collides
+				) {
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 }
