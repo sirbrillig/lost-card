@@ -900,6 +900,7 @@ export class LeftRightMarch implements Behavior {
 export class RandomTeleport implements Behavior {
 	#postTeleportDelay = 1000;
 	#minDistanceFromPlayer = 0;
+	#maxDistanceFromPlayer = Infinity;
 	name: string;
 
 	constructor(
@@ -908,6 +909,8 @@ export class RandomTeleport implements Behavior {
 			postTeleportDelay?: number;
 			// Land at least this far from the player (if there's room).
 			minDistanceFromPlayer?: number;
+			// Land no farther than this from the player (if there's room).
+			maxDistanceFromPlayer?: number;
 		}
 	) {
 		this.name = name;
@@ -915,6 +918,8 @@ export class RandomTeleport implements Behavior {
 			config?.postTeleportDelay ?? this.#postTeleportDelay;
 		this.#minDistanceFromPlayer =
 			config?.minDistanceFromPlayer ?? this.#minDistanceFromPlayer;
+		this.#maxDistanceFromPlayer =
+			config?.maxDistanceFromPlayer ?? this.#maxDistanceFromPlayer;
 	}
 
 	init(
@@ -979,6 +984,7 @@ export class RandomTeleport implements Behavior {
 			collisionLayers: [landLayer.tilemapLayer, stuffLayer.tilemapLayer],
 			awayFrom: getPlayerOrThrow().body.center,
 			minDistance: this.#minDistanceFromPlayer,
+			maxDistance: this.#maxDistanceFromPlayer,
 		});
 
 		const effect2 = sprite.scene.add.sprite(
@@ -4741,6 +4747,7 @@ export class FireBallRing implements Behavior {
 	#hitsWalls = false;
 	#colorTint: number | undefined;
 	#count: number = 1;
+	#angleOffset: number = 0;
 	#fireballs: Behavior[] = [];
 	name: string;
 
@@ -4752,6 +4759,9 @@ export class FireBallRing implements Behavior {
 			hitsWalls?: boolean;
 			colorTint?: number;
 			count?: number;
+			// Rotate the ring (in degrees) so consecutive rings leave different
+			// gaps.
+			angleOffset?: number;
 		}
 	) {
 		this.name = name;
@@ -4760,6 +4770,7 @@ export class FireBallRing implements Behavior {
 		this.#hitsWalls = config?.hitsWalls ?? this.#hitsWalls;
 		this.#colorTint = config?.colorTint;
 		this.#count = config?.count ?? this.#count;
+		this.#angleOffset = config?.angleOffset ?? this.#angleOffset;
 	}
 
 	init(
@@ -4789,7 +4800,8 @@ export class FireBallRing implements Behavior {
 				speed: this.#speed,
 				postAttackTime: 0,
 				hitsWalls: this.#hitsWalls,
-				forceDirectionDegree: (360 / this.#count) * fireballNumber,
+				forceDirectionDegree:
+					(360 / this.#count) * fireballNumber + this.#angleOffset,
 				colorTint: this.#colorTint,
 			}
 		);
@@ -4805,6 +4817,196 @@ export class FireBallRing implements Behavior {
 		this.#fireballs.forEach((fireball) => {
 			fireball.update?.(sprite, () => ({}), enemyManager);
 		});
+	}
+}
+
+/**
+ * Release a ring of spirit orbs that drift outward while curving around the
+ * spot they came from, so the gaps between them sweep around rather than
+ * staying put.
+ */
+export class SpiritOrbRing implements Behavior {
+	name: string;
+	#speed = 70;
+	#count = 12;
+	#angleOffset = 0;
+	#spin = 40;
+	#colorTint: number | undefined;
+	#postAttackTime = 800;
+	#timer: Phaser.Time.TimerEvent | undefined;
+
+	constructor(
+		name: string,
+		config?: {
+			// How fast the orbs move away from the center (pixels per second).
+			speed?: number;
+			count?: number;
+			// Rotate the ring (in degrees) so consecutive rings leave different
+			// gaps.
+			angleOffset?: number;
+			// How fast the ring turns (degrees per second); negative is
+			// counterclockwise.
+			spin?: number;
+			colorTint?: number;
+			postAttackTime?: number;
+		}
+	) {
+		this.name = name;
+		this.#speed = config?.speed ?? this.#speed;
+		this.#count = config?.count ?? this.#count;
+		this.#angleOffset = config?.angleOffset ?? this.#angleOffset;
+		this.#spin = config?.spin ?? this.#spin;
+		this.#colorTint = config?.colorTint;
+		this.#postAttackTime = config?.postAttackTime ?? this.#postAttackTime;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		if (!sprite.scene.anims.exists("spirit-orb")) {
+			sprite.scene.anims.create({
+				key: "spirit-orb",
+				frames: sprite.anims.generateFrameNumbers("spirit-power"),
+				frameRate: 16,
+				repeat: -1,
+			});
+		}
+		const center = { x: sprite.body.center.x, y: sprite.body.center.y };
+		for (let i = 0; i < this.#count; i++) {
+			new SpiritOrb(sprite, center, {
+				angle: (360 / this.#count) * i + this.#angleOffset,
+				speed: this.#speed,
+				spin: this.#spin,
+				colorTint: this.#colorTint,
+			});
+		}
+		sprite.scene.sound.play("holy", { volume: 0.5 });
+		this.#timer = sprite.scene.time.addEvent({
+			delay: this.#postAttackTime,
+			callback: () => {
+				this.#timer = undefined;
+				goToNextState();
+			},
+		});
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+	}
+}
+
+class SpiritOrb extends Phaser.Physics.Arcade.Sprite {
+	#source: Phaser.GameObjects.Sprite;
+	#center: { x: number; y: number };
+	#angle: number;
+	#radius = 0;
+	#speed: number;
+	#spin: number;
+	#overlap: Phaser.Physics.Arcade.Collider | undefined;
+
+	constructor(
+		source: Phaser.GameObjects.Sprite,
+		center: { x: number; y: number },
+		options: {
+			angle: number;
+			speed: number;
+			spin: number;
+			colorTint?: number;
+		}
+	) {
+		super(source.scene, center.x, center.y, "spirit-power", 0);
+		this.#source = source;
+		this.#center = center;
+		this.#angle = options.angle;
+		this.#speed = options.speed;
+		this.#spin = options.spin;
+		this.scene.add.existing(this);
+		this.scene.physics.add.existing(this);
+		this.setDepth(config.effectDepth);
+		this.setDisplaySize(18, 18);
+		this.setBlendMode(Phaser.BlendModes.ADD);
+		if (options.colorTint !== undefined) {
+			this.setTint(options.colorTint);
+		}
+		this.anims.play("spirit-orb", true);
+		// Start each orb at a different point in the animation so the ring
+		// shimmers rather than pulsing all at once.
+		this.anims.setProgress(Math.random());
+		if (this.body instanceof Phaser.Physics.Arcade.Body) {
+			// In unscaled frame pixels (32x32): a circle of about 5 pixels once
+			// shrunk to display size, in the middle of the frame.
+			this.body.setCircle(9, 7, 7);
+		}
+
+		this.#overlap = this.scene.physics.add.overlap(
+			getPlayerDamageHitboxOrThrow(),
+			this,
+			() => {
+				MainEvents.emit(Events.EnemyHitPlayer, {
+					source: this.#source,
+					damage: 1,
+				});
+				this.destroy();
+			}
+		);
+		source.once(Events.MonsterDying, this.#remove, this);
+		MainEvents.once(Events.LeavingRoom, this.#remove, this);
+	}
+
+	#remove(): void {
+		this.destroy();
+	}
+
+	preUpdate(time: number, delta: number): void {
+		super.preUpdate(time, delta);
+		if (!(this.body instanceof Phaser.Physics.Arcade.Body) || delta <= 0) {
+			return;
+		}
+		const room = getActiveRoom();
+		if (
+			!room?.x ||
+			!room.y ||
+			!room.width ||
+			!room.height ||
+			!new Phaser.Geom.Rectangle(
+				room.x,
+				room.y,
+				room.width,
+				room.height
+			).contains(this.x, this.y)
+		) {
+			this.destroy();
+			return;
+		}
+		// Move outward and around the center: the radial part of the velocity
+		// pushes the orb away and the tangential part (which grows as the ring
+		// does) turns it.
+		this.#radius += (this.#speed * delta) / 1000;
+		this.#angle += (this.#spin * delta) / 1000;
+		const angle = Phaser.Math.DegToRad(this.#angle);
+		const target = {
+			x: this.#center.x + Math.cos(angle) * this.#radius,
+			y: this.#center.y + Math.sin(angle) * this.#radius,
+		};
+		// Steer toward where the orb should be next frame rather than setting
+		// its position so the physics body stays in step.
+		this.body.setVelocity(
+			((target.x - this.x) * 1000) / delta,
+			((target.y - this.y) * 1000) / delta
+		);
+	}
+
+	destroy(fromScene?: boolean): void {
+		this.#overlap?.destroy();
+		this.#overlap = undefined;
+		this.#source?.off(Events.MonsterDying, this.#remove, this);
+		MainEvents.off(Events.LeavingRoom, this.#remove, this);
+		super.destroy(fromScene);
 	}
 }
 
@@ -4888,6 +5090,8 @@ export class FireWall implements Behavior {
 	#colorTint: number | undefined;
 	#count: number | undefined;
 	#telegraphTime = 0;
+	#getGapRows: (() => number[]) | undefined;
+	#gapRows: number[] = [];
 	#markers: Phaser.GameObjects.Sprite[] = [];
 	#markerTweens: Phaser.Tweens.Tween[] = [];
 	#timers: Phaser.Time.TimerEvent[] = [];
@@ -4906,6 +5110,10 @@ export class FireWall implements Behavior {
 			// Show a marker where each wave will start for this long before
 			// launching, so the player can see the side and the gaps.
 			telegraphTime?: number;
+			// Rows (counting from the top of the room) to leave out of the wall so
+			// the player can dodge through them. Called each time the wall is
+			// made so it can be different every time.
+			gapRows?: () => number[];
 		}
 	) {
 		this.name = name;
@@ -4917,6 +5125,7 @@ export class FireWall implements Behavior {
 		this.#count = config?.count;
 		this.#fireHeight = config?.fireHeight ?? this.#fireHeight;
 		this.#telegraphTime = config?.telegraphTime ?? this.#telegraphTime;
+		this.#getGapRows = config?.gapRows;
 	}
 
 	init(
@@ -4936,6 +5145,7 @@ export class FireWall implements Behavior {
 			throw new Error("Cannot work outside of room");
 		}
 		const count = this.#count ?? activeRoom.height / this.#fireHeight;
+		this.#gapRows = this.#getGapRows?.() ?? [];
 		const launch = () => {
 			// Launch from the markers (if any) so the waves appear where the player
 			// was told to expect them.
@@ -4943,7 +5153,9 @@ export class FireWall implements Behavior {
 				this.#markers.length > 0 ? this.#getMarkerX(sprite) : undefined;
 			this.#removeMarkers();
 			for (let i = 0; i < count; i++) {
-				this.#shootFire(sprite, i, startX);
+				if (!this.#gapRows.includes(i)) {
+					this.#shootFire(sprite, i, startX);
+				}
 			}
 			this.#timers.push(
 				sprite.scene.time.addEvent({
@@ -4959,7 +5171,9 @@ export class FireWall implements Behavior {
 			return;
 		}
 		for (let i = 0; i < count; i++) {
-			this.#showMarker(sprite, i);
+			if (!this.#gapRows.includes(i)) {
+				this.#showMarker(sprite, i);
+			}
 		}
 		this.#timers.push(
 			sprite.scene.time.addEvent({

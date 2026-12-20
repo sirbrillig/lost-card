@@ -2,9 +2,11 @@ export interface TeleportOptions {
 	maxAttempts?: number;
 	padding?: number;
 	collisionLayers?: Phaser.Tilemaps.TilemapLayer[];
-	// Only land at least `minDistance` from this point (if there's room).
+	// Only land between `minDistance` and `maxDistance` from this point (if
+	// there's room).
 	awayFrom?: { x: number; y: number };
 	minDistance?: number;
+	maxDistance?: number;
 }
 
 export class TeleportSystem {
@@ -57,6 +59,7 @@ export class TeleportSystem {
 			collisionLayers = [],
 			awayFrom,
 			minDistance = 0,
+			maxDistance = Infinity,
 		} = options;
 		if (
 			!roomObject.x ||
@@ -72,8 +75,8 @@ export class TeleportSystem {
 		const maxX = roomObject.x + roomObject.width - padding;
 		const maxY = roomObject.y + roomObject.height - padding;
 
-		// If no open spot is far enough away, use the farthest one found.
-		let fallback: { x: number; y: number; distance: number } | undefined;
+		// If no open spot is the right distance away, use the closest to it.
+		let fallback: { x: number; y: number; error: number } | undefined;
 
 		for (let attempt = 0; attempt < maxAttempts; attempt++) {
 			const randomX = Phaser.Math.Between(minX, maxX);
@@ -99,10 +102,14 @@ export class TeleportSystem {
 
 			const distance = awayFrom
 				? Phaser.Math.Distance.Between(randomX, randomY, awayFrom.x, awayFrom.y)
-				: Infinity;
-			if (isValid && distance < minDistance) {
-				if (!fallback || distance > fallback.distance) {
-					fallback = { x: randomX, y: randomY, distance };
+				: undefined;
+			const error =
+				distance === undefined
+					? 0
+					: Math.max(minDistance - distance, distance - maxDistance);
+			if (isValid && error > 0) {
+				if (!fallback || error < fallback.error) {
+					fallback = { x: randomX, y: randomY, error };
 				}
 				isValid = false;
 			}
