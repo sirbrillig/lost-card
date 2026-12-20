@@ -138,7 +138,7 @@ export class Debug extends Scene {
 	}
 
 	#getTeleportMenu(): Menu {
-		const regions: Region[] = ["MK", "CK", "IK", "PK", "FK", "SK"];
+		const regions: Region[] = ["MK", "CK", "IK", "PK", "FK", "SK", "FB"];
 		const items = regions.map(
 			(region) =>
 				new MenuItem(getRegionName(region), () => {
