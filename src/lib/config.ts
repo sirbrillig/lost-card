@@ -32,6 +32,7 @@ export const config = {
 	regionTransitionFadeTime: 1000,
 	sceneStartFadeTime: 1000,
 	postAppearInvincibilityTime: 2000,
+	postFallInvincibilityTime: 1000,
 	icePowerVelocity: 80,
 	iceCardFrozenTime: 3000,
 	iceMeltTime: 4000,

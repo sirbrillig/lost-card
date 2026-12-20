@@ -144,8 +144,7 @@ export class Game extends Scene {
 	#shieldBubble: Phaser.GameObjects.Arc | undefined;
 	#cayoteTimer: Phaser.Time.TimerEvent | undefined;
 	#featherFloatEmitter:
-		| Phaser.GameObjects.Particles.ParticleEmitter
-		| undefined;
+		Phaser.GameObjects.Particles.ParticleEmitter | undefined;
 	cachedTilesInRoom: Phaser.Tilemaps.Tile[] | undefined;
 	#lastPlayerPosition: Phaser.Math.Vector2 | undefined;
 
@@ -240,8 +239,7 @@ export class Game extends Scene {
 
 	#handlePowerCollideTile(
 		tile:
-			| Phaser.Tilemaps.Tile
-			| Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
+			Phaser.Tilemaps.Tile | Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
 	): void {
 		if (
 			isTilemapTile(tile) &&
@@ -411,6 +409,13 @@ export class Game extends Scene {
 				);
 				player.scale = 1;
 				player.data.set(DataKeys.IsFalling, false);
+				// The player comes back at the edge of the hole, which might be right
+				// where a monster is (or that knocked them in), so give them a moment
+				// to get away.
+				InvinciblePlayerEffect.set("respawning", true);
+				this.time.delayedCall(config.postFallInvincibilityTime, () => {
+					InvinciblePlayerEffect.set("respawning", false);
+				});
 			},
 		});
 	}
@@ -4206,6 +4211,7 @@ export class Game extends Scene {
 			InvinciblePlayerEffect.get("shielded") ||
 			InvinciblePlayerEffect.get("cheat") ||
 			InvinciblePlayerEffect.get("appearing") ||
+			InvinciblePlayerEffect.get("respawning") ||
 			InvinciblePlayerEffect.get("beingHit")
 		) {
 			return true;
