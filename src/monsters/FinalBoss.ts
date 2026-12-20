@@ -94,8 +94,9 @@ export class FinalBoss extends BaseMonster {
 			throw new Error("Could not create monster");
 		}
 
-		this.setSize(this.width * 0.3, this.height * 0.65);
-		this.setOffset(this.body.offset.x - 12, this.body.offset.y + 10);
+		// Cover the cloaked figure from its head down, but not the scythe.
+		this.setSize(19, 46);
+		this.setOffset(3, 12);
 		this.setOrigin(0.5, 0.75);
 		this.data.set(DataKeys.Freezable, false);
 		// The boss floats, so it shouldn't fall into holes (like it floats over
