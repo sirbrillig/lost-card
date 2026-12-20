@@ -1173,7 +1173,14 @@ export class Game extends Scene {
 	}
 
 	#createAppearingTiles() {
-		this.createdTiles = createSpritesFromObjectLayer(getMap(), "Transients", {
+		this.createdTiles = this.#createTransientSprites();
+	}
+
+	#createTransientSprites(
+		filterCallback?: (layerObject: Phaser.Types.Tilemaps.TiledObject) => boolean
+	): Phaser.Types.Physics.Arcade.SpriteWithDynamicBody[] {
+		return createSpritesFromObjectLayer(getMap(), "Transients", {
+			filterCallback,
 			getTilesetKeyByName: this.getTilesetKeyByName.bind(this),
 			callback: this.recordObjectIdOnSprite.bind(this),
 		}).map((sprite) => {
@@ -1181,6 +1188,34 @@ export class Game extends Scene {
 			sprite.body.setSize(sprite.body.width * 0.75, sprite.body.height * 0.75);
 			this.#setUpOneWayGate(sprite);
 			return sprite;
+		});
+	}
+
+	/**
+	 * Bring back a transient tile (eg: a crate burned by the fire card) after a
+	 * while so that areas blocked by it aren't opened permanently.
+	 */
+	#respawnTransientTileLater(objectId: number) {
+		this.time.delayedCall(config.burnedTileRespawnTime, () => {
+			const [tile] = this.#createTransientSprites(
+				(layerObject) => layerObject.id === objectId
+			);
+			if (!tile) {
+				return;
+			}
+			// Wait until the player isn't in the way.
+			if (this.physics.overlap(getPlayerOrThrow(), tile)) {
+				tile.destroy();
+				this.time.delayedCall(1000, () =>
+					this.#respawnTransientTileLater(objectId)
+				);
+				return;
+			}
+			// Hidden like every transient tile at the start; it will appear
+			// (and get its collisions) through `updateAppearingTiles()`.
+			tile.setVisible(false);
+			tile.data.set("hidden", true);
+			this.createdTiles.push(tile);
 		});
 	}
 
@@ -2277,8 +2312,12 @@ export class Game extends Scene {
 			return;
 		}
 
+		const objectId: number | undefined = tile.data.get(DataKeys.ItemObjectId);
 		this.createdTiles = this.createdTiles.filter((x) => x !== tile);
 		tile.destroy();
+		if (objectId !== undefined) {
+			this.#respawnTransientTileLater(objectId);
+		}
 
 		this.#endPowerUse();
 		makeFireExplosion(this, tile);

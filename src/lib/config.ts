@@ -33,6 +33,8 @@ export const config = {
 	sceneStartFadeTime: 1000,
 	postAppearInvincibilityTime: 2000,
 	postFallInvincibilityTime: 1000,
+	// Tiles destroyed by the fire card (eg: crates) come back after this long.
+	burnedTileRespawnTime: 20000,
 	icePowerVelocity: 80,
 	iceCardFrozenTime: 3000,
 	iceMeltTime: 4000,

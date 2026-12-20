@@ -1,4 +1,5 @@
 import { Nothing } from "../lib/behaviors";
+import { DataKeys } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import { BaseMonster } from "./BaseMonster";
 
@@ -16,6 +17,8 @@ export class BlackOrb extends BaseMonster {
 	) {
 		super(scene, enemyManager, x, y, "final-boss-atlas", "summonIdle-0.png");
 		this.setSize(this.width * 0.8, this.height * 0.8);
+		// Orbs float, so they shouldn't fall into holes.
+		this.data.set(DataKeys.Flying, true);
 	}
 
 	getInitialState(): AllStates {

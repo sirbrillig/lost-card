@@ -666,7 +666,8 @@ export class RandomlyWalk implements Behavior {
 	#minWalkTime = 800;
 	#maxWalkTime = 4000;
 	name: string;
-	#walkSound: Sound;
+	#walkSound: Sound | undefined;
+	#silent = false;
 	#sensor: Sensor;
 
 	constructor(
@@ -676,6 +677,10 @@ export class RandomlyWalk implements Behavior {
 			minWalkTime?: number;
 			maxWalkTime?: number;
 			walkSound?: Sound;
+			/**
+			 * Don't play any walking sound (eg: for a monster that floats).
+			 */
+			silent?: boolean;
 		}
 	) {
 		this.name = name;
@@ -691,6 +696,7 @@ export class RandomlyWalk implements Behavior {
 		if (config?.walkSound) {
 			this.#walkSound = config.walkSound;
 		}
+		this.#silent = config?.silent ?? this.#silent;
 	}
 
 	init(
@@ -701,27 +707,29 @@ export class RandomlyWalk implements Behavior {
 			throw new Error("invalid sprite");
 		}
 		this.#sensor = new Sensor(sprite);
-		this.#walkSound =
-			this.#walkSound ??
-			sprite.scene.sound.add("enemy-walk", {
-				loop: true,
-				rate: 1.5,
-				volume: 0.5,
-			});
-		this.#walkSound.play();
+		if (!this.#silent) {
+			this.#walkSound =
+				this.#walkSound ??
+				sprite.scene.sound.add("enemy-walk", {
+					loop: true,
+					rate: 1.5,
+					volume: 0.5,
+				});
+			this.#walkSound.play();
+		}
 
 		const direction = createRandomWalkingDirection(sprite);
 		this.#walkInDirection(sprite, direction);
 
 		sprite.on(Events.MonsterDying, () => {
-			this.#walkSound.stop();
+			this.#walkSound?.stop();
 		});
 
 		sprite.scene.time.addEvent({
 			delay: this.#getWalkingTime(),
 			callback: () => {
 				sprite?.body?.setVelocity(0);
-				this.#walkSound.stop();
+				this.#walkSound?.stop();
 
 				goToNextState();
 			},
@@ -1016,13 +1024,25 @@ export class RandomTeleport implements Behavior {
 	}
 }
 
+/**
+ * Teleport to the platform tile furthest from the sprite, or to
+ * `targetPosition` if it is set and returns a position.
+ */
 export class TeleportToPlatform implements Behavior {
 	#postTeleportDelay = 1500;
+	#targetPosition: (() => { x: number; y: number } | undefined) | undefined;
 	name: string;
 
-	constructor(name: string, postTeleportDelay: number) {
+	constructor(
+		name: string,
+		postTeleportDelay: number,
+		options?: {
+			targetPosition?: () => { x: number; y: number } | undefined;
+		}
+	) {
 		this.name = name;
 		this.#postTeleportDelay = postTeleportDelay;
+		this.#targetPosition = options?.targetPosition;
 	}
 
 	init(
@@ -1088,7 +1108,10 @@ export class TeleportToPlatform implements Behavior {
 			}
 		});
 		sprite.setVisible(false);
-		const x = targetTile.pixelX + targetTile.width / 2;
+		const target = this.#targetPosition?.() ?? {
+			x: targetTile.pixelX + targetTile.width / 2,
+			y: targetTile.pixelY,
+		};
 
 		// Create movement effect between tiles
 		const moveEffect = sprite.scene.add.sprite(
@@ -1108,8 +1131,8 @@ export class TeleportToPlatform implements Behavior {
 		sprite.scene.tweens.add({
 			targets: moveEffect,
 			duration: 400,
-			x,
-			y: targetTile.pixelY,
+			x: target.x,
+			y: target.y,
 			onComplete: () => {
 				moveEffect?.destroy();
 			},
@@ -1122,16 +1145,11 @@ export class TeleportToPlatform implements Behavior {
 		});
 
 		// Move to tile
-		sprite.setPosition(x, targetTile.pixelY);
+		sprite.setPosition(target.x, target.y);
 		sprite.setVisible(true);
 		sprite.scene.sound.play("holy");
 
-		const effect2 = sprite.scene.add.sprite(
-			x,
-			targetTile.pixelY,
-			"teleport",
-			0
-		);
+		const effect2 = sprite.scene.add.sprite(target.x, target.y, "teleport", 0);
 		effect2.setDepth(8);
 		effect2.anims.play("teleport", true);
 		sprite.once(Events.MonsterDying, () => {
@@ -2569,51 +2587,6 @@ export class LavaExplode implements Behavior {
 	}
 }
 
-export class SeekingVine implements Behavior {
-	#speed = 50;
-	#postAttackTime = 1000;
-	name: string;
-	#effect: Phaser.GameObjects.Sprite;
-
-	constructor(name: string, speed: number, postAttackTime: number) {
-		this.name = name;
-		this.#speed = speed;
-		this.#postAttackTime = postAttackTime;
-	}
-
-	init(
-		sprite: Phaser.GameObjects.Sprite,
-		goToNextState: BehaviorCompleteCallback
-	): void {
-		if (!sprite.body || !isDynamicSprite(sprite)) {
-			throw new Error("Could not update monster");
-		}
-		this.#effect = new Seeker(
-			sprite.scene,
-			sprite,
-			sprite.body.center.x,
-			sprite.body.center.y,
-			"green-ball",
-			0,
-			this.#speed
-		);
-
-		sprite.once(Events.MonsterDying, () => {
-			this.#effect?.destroy();
-		});
-		MainEvents.once(Events.LeavingRoom, () => {
-			this.#effect?.destroy();
-		});
-
-		sprite.scene.time.addEvent({
-			delay: this.#postAttackTime,
-			callback: () => {
-				goToNextState();
-			},
-		});
-	}
-}
-
 type SeedResult = "hit-player" | "wilted" | "reflected-hit";
 
 /**
@@ -3616,9 +3589,15 @@ class Seed extends Phaser.Physics.Arcade.Sprite {
 	}
 }
 
+/**
+ * Summon a circle of monsters, one at a time, and store them in the
+ * "SummonCircle" data key as they appear. The summoner is responsible for
+ * positioning them (eg: in `updateAfterBehavior()`) so they can keep
+ * following it after this behavior is done.
+ */
 export class SummonCircle implements Behavior {
-	#speed = 1;
 	name: string;
+	#delayBetweenSpawns = 450;
 	effects: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody[] = [];
 	#sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody;
 	#createMonster: (
@@ -3634,6 +3613,7 @@ export class SummonCircle implements Behavior {
 		name: string,
 		config?: {
 			enemiesToSpawn?: number;
+			delayBetweenSpawns?: number;
 			maxSpawnedEnemies?: number;
 			createMonster: (
 				scene: Phaser.Scene,
@@ -3644,6 +3624,8 @@ export class SummonCircle implements Behavior {
 		}
 	) {
 		this.name = name;
+		this.#delayBetweenSpawns =
+			config?.delayBetweenSpawns ?? this.#delayBetweenSpawns;
 		if (config?.createMonster) {
 			this.#createMonster = config.createMonster;
 		}
@@ -3675,34 +3657,24 @@ export class SummonCircle implements Behavior {
 			}
 			effect.destroy();
 		});
-		this.#sprite.data.remove("SummonCircle");
+		this.#sprite.data.set("SummonCircle", { effects: this.effects });
 
 		const numberOfEffects = 6;
 		for (let x = 0; x < numberOfEffects; x += 1) {
 			sprite.scene.time.addEvent({
-				delay: 450 * x,
+				delay: this.#delayBetweenSpawns * x,
 				callback: () => {
 					if (!sprite.body || !isDynamicSprite(sprite)) {
 						return;
 					}
 					this.effects.push(this.createEffect(sprite, enemyManager));
-					Phaser.Actions.PlaceOnCircle(
-						this.effects,
-						new Phaser.Geom.Circle(
-							sprite.body.center.x,
-							sprite.body.center.y,
-							40
-						)
-					);
 				},
 			});
 		}
 
 		sprite.scene.time.addEvent({
-			delay: 450 * (numberOfEffects + 1),
+			delay: this.#delayBetweenSpawns * (numberOfEffects + 1),
 			callback: () => {
-				this.#sprite?.data?.set("SummonCircle", { effects: this.effects });
-
 				goToNextState();
 			},
 		});
@@ -3731,15 +3703,6 @@ export class SummonCircle implements Behavior {
 		}
 
 		return monster;
-	}
-
-	update(): void {
-		Phaser.Actions.RotateAroundDistance(
-			this.effects,
-			this.#sprite.body.center,
-			Phaser.Math.DegToRad(this.#speed),
-			40
-		);
 	}
 }
 
@@ -7220,103 +7183,6 @@ function getWalkingDirectionLeftRight(
 		}
 	}
 	return direction as SpriteDirection;
-}
-
-class Seeker extends Phaser.Physics.Arcade.Sprite {
-	#speed = 50;
-	#beingDestroyed = false;
-
-	constructor(
-		scene: Phaser.Scene,
-		sprite: Phaser.GameObjects.Sprite,
-		x: number,
-		y: number,
-		texture: string,
-		initialFrame: number,
-		speed: number
-	) {
-		super(scene, x, y, texture, initialFrame);
-		this.#speed = speed;
-		this.init(sprite);
-		this.addToDisplayList();
-		this.addToUpdateList();
-	}
-
-	init(sprite: Phaser.GameObjects.Sprite): void {
-		this.scene.anims.create({
-			key: "green-ball",
-			frames: this.anims.generateFrameNumbers("green-ball"),
-			frameRate: 50,
-			showOnStart: true,
-			hideOnComplete: true,
-			yoyo: true,
-		});
-		this.scene.physics.add.existing(this);
-		this.setDepth(config.effectDepth);
-		this.anims.play(
-			{
-				key: "green-ball",
-				repeat: -1,
-			},
-			true
-		);
-		if (!isDynamicSprite(this)) {
-			throw new Error("Could not update plant ball");
-		}
-		this.scene.sound.play("fire-loop");
-		this.setDisplaySize(this.body.width * 0.8, this.body.height * 0.8);
-		this.body.setSize(this.body.width * 0.5, this.body.height * 0.5);
-
-		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
-		this.scene.physics.add.overlap(playerDamageHitbox, this, () => {
-			this.scene?.sound?.stopByKey("fire-loop");
-			MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
-			this.destroy();
-		});
-		MainEvents.once(Events.LeavingRoom, () => {
-			this.destroy();
-		});
-
-		const sword = getPhysicsSpriteOrThrow("sword");
-		this.scene.physics.add.overlap(sword, this, () => {
-			if (!sword.data.get(DataKeys.SwordAttackActive)) {
-				return;
-			}
-			this.body.stop();
-			this.#beingDestroyed = true;
-			this.setVisible(false);
-
-			this.scene.anims.create({
-				key: "fire-power",
-				frames: this.anims.generateFrameNumbers("fire-power"),
-				frameRate: 50,
-				showOnStart: true,
-				hideOnComplete: true,
-			});
-			const effect = this.scene.add.sprite(
-				this.body.center.x,
-				this.body.center.y,
-				"fire-power",
-				0
-			);
-			effect.setDepth(config.effectDepth);
-			effect.anims.play("fire-power", true);
-			effect.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
-				this.scene?.sound?.stopByKey("fire-loop");
-				effect.destroy();
-				this.destroy();
-			});
-		});
-	}
-
-	preUpdate(time: number, delta: number): void {
-		super.preUpdate(time, delta);
-		if (this.#beingDestroyed) {
-			return;
-		}
-		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
-		this.scene?.physics.moveToObject(this, playerDamageHitbox, this.#speed);
-	}
 }
 
 export class ThrowRocks implements Behavior {

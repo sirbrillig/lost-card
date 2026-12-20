@@ -1,5 +1,6 @@
 import {
 	DataKeys,
+	Events,
 	isDynamicSprite,
 	isTileWithPropertiesObject,
 } from "../lib/shared";
@@ -8,46 +9,72 @@ import { EnemyManager } from "../lib/EnemyManager";
 import {
 	WaitForActive,
 	Roar,
-	RandomlyWalk,
 	BlackOrbAttack,
 	SummonCircle,
 	TeleportToPlatform,
 	RangedFireBall,
-	RangedIceBall,
 	IceBeam,
-	IceAttack,
-	SeekingVine,
-	SlashTowardPlayer,
+	SeedVolley,
+	DashTowardPlayer,
+	Shockwave,
 	ThrowRocks,
+	Telegraph,
+	Tired,
+	PowerUp,
+	LaserSight,
 } from "../lib/behaviors";
+import {
+	type Creator,
+	act,
+	check,
+	loop,
+	once,
+	parallel,
+	random,
+	run,
+	sel,
+	seq,
+	tree,
+	wait,
+} from "../lib/behaviorTree";
+import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { BaseMonster } from "./BaseMonster";
 
-type AllStates =
-	| "initial"
-	| "roar1"
-	| "summoncircle"
-	| "walk"
-	| "teleport"
-	| "fireball1"
-	| "fireball2"
-	| "fireball3"
-	| "fireball4"
-	| "iceball1"
-	| "iceball2"
-	| "iceball3"
-	| "iceball4"
-	| "freeze"
-	| "vine1"
-	| "vine2"
-	| "vine3"
-	| "slash"
-	| "rocks"
-	| "attack1"
-	| "attack2"
-	| "attack3"
-	| "attack4"
-	| "attack5"
-	| "attack6";
+// The orbs sit in fixed slots around the boss so the others don't jump when
+// one is fired at the player.
+const orbSlots = 6;
+const orbRadius = 40;
+const orbSpinDegreesPerSecond = 90;
+
+// The ring bursts if the player destroys it from within this distance.
+const orbBurstTriggerDistance = 96;
+
+// How long the boss rests after most attacks.
+const restTime = 2000;
+
+// While drifting, the boss stops about this far from the player.
+const driftStopDistance = 40;
+
+// Echo attacks teleport the boss to a platform on the open floor, preferably
+// at least this far from the player.
+const teleportMinDistance = 80;
+
+// Platforms closer than this to the boss are the one it's on.
+const platformSize = 32;
+
+// Hitting the boss this many times within `counterWindow` ms, except while it
+// rests, makes it blast the area around it.
+const counterHits = 3;
+const counterWindow = 2500;
+
+// How far past the player each dash goes, and how far a dash can go at most,
+// so backing away is enough to be safe.
+const dashOvershoot = 24;
+const maxDashLength = 96;
+
+const fireColor = 0xff8a00;
+const iceColor = 0xa8e8ff;
+const seedColor = 0x7dff5a;
 
 export class FinalBoss extends BaseMonster {
 	hitPoints: number = 100;
@@ -71,11 +98,26 @@ export class FinalBoss extends BaseMonster {
 		this.setOffset(this.body.offset.x - 12, this.body.offset.y + 10);
 		this.setOrigin(0.5, 0.75);
 		this.data.set(DataKeys.Freezable, false);
+		// The boss floats, so it shouldn't fall into holes (like it floats over
+		// lava).
+		this.data.set(DataKeys.Flying, true);
 		this.enemyManager = enemyManager;
+		this.#spawnPosition = { x, y };
+		this.once(Events.MonsterDying, () => {
+			this.#counter?.cleanUp();
+		});
 	}
 
-	getInitialState(): AllStates {
-		return "initial";
+	#orbAngle = 0;
+	#wasHitBySeed = false;
+	#spawnPosition: { x: number; y: number };
+	#openFloor: Phaser.Tilemaps.Tile[] | undefined;
+	#isResting = false;
+	#recentHits: number[] = [];
+	#counter: Shockwave | undefined;
+
+	getInitialState() {
+		return "main";
 	}
 
 	initSprites() {
@@ -144,150 +186,529 @@ export class FinalBoss extends BaseMonster {
 		return true;
 	}
 
-	chooseAttack1(): "fireball1" | "slash" | "teleport" {
-		const number = Phaser.Math.Between(1, 4);
-		switch (number) {
-			case 1:
-				return "slash";
-			case 2:
-				return "teleport";
-			case 3:
-				return "teleport";
-			default:
-				return "fireball1";
-		}
+	constructNewBehaviorFor(state: string) {
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(
+						act(WaitForActive, { distance: 80, invulnerable: true }),
+						act(Roar)
+					)
+				),
+				this.#createSummonOrbs(),
+				this.#createDrift(),
+				this.#createOrbVolley(),
+				random(
+					{},
+					this.#createDash(),
+					{ weight: 2, creator: this.#createTeleportAttack() },
+					this.#createFireFans()
+				)
+			)
+		);
 	}
 
-	chooseAttack2(): "vine1" | "iceball1" | "rocks" {
-		const number = Phaser.Math.Between(1, 3);
-		switch (number) {
-			case 1:
-				return "vine1";
-			case 2:
-				return "iceball1";
-			default:
-				return "rocks";
-		}
+	#createSummonOrbs(): Creator {
+		return act(SummonCircle, {
+			delayBetweenSpawns: 200,
+			createMonster: () => {
+				if (!this.body) {
+					throw new Error("monster is invalid");
+				}
+				return new BlackOrb(
+					this.scene,
+					this.enemyManager,
+					this.body.center.x,
+					this.body.center.y
+				);
+			},
+		});
 	}
 
-	constructNewBehaviorFor(state: AllStates) {
-		const orbSpeed = 210;
-		const postOrbTime = 700;
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state, { distance: 80 });
-			case "roar1":
-				this.nextState = "summoncircle";
-				return new Roar(state);
-			case "walk":
-				this.nextState = "attack1";
-				return new RandomlyWalk(state, {
-					speed: 65,
-					minWalkTime: 2000,
-					maxWalkTime: 5000,
-					walkSound: this.scene.sound.add("wind", {
-						loop: true,
-						rate: 1.5,
-						volume: 0.5,
+	/**
+	 * Fire the orbs at the player one at a time. If the player destroys the
+	 * ones that are left from up close, the boss blasts everything near it
+	 * instead, so picking orbs off is risky.
+	 */
+	#createOrbVolley(): Creator {
+		const orb = sel(
+			seq(
+				check(() => this.#isOrbRingBroken() && this.#isPlayerNear()),
+				this.#createOrbBurst()
+			),
+			act(BlackOrbAttack, 210, 700)
+		);
+		return seq(orb, orb, orb, orb, orb, orb, this.#rest(1800));
+	}
+
+	/**
+	 * True if there are orbs left to fire but the player destroyed them all.
+	 */
+	#isOrbRingBroken(): boolean {
+		const orbs: Phaser.GameObjects.Sprite[] | undefined =
+			this.data.get("SummonCircle")?.effects;
+		return (
+			Array.isArray(orbs) && orbs.length > 0 && orbs.every((orb) => !orb.active)
+		);
+	}
+
+	/**
+	 * Orbs can be destroyed in other ways, so only blame the player if they
+	 * are close enough to have done it (and to be caught by the burst).
+	 */
+	#isPlayerNear(): boolean {
+		if (!this.body) {
+			return false;
+		}
+		return (
+			Phaser.Math.Distance.BetweenPoints(
+				this.body.center,
+				getPlayerOrThrow().body.center
+			) <= orbBurstTriggerDistance
+		);
+	}
+
+	#createOrbBurst(): Creator {
+		const warnTime = 1000;
+		return seq(
+			run(() => {
+				// There's nothing left to fire, so the rest of the volley is skipped.
+				this.data.set("SummonCircle", { effects: [] });
+			}),
+			parallel(
+				act(Telegraph, {
+					duration: warnTime,
+					squash: 0.2,
+					shake: 1,
+					flashColor: this.primaryColor,
+				}),
+				act(Shockwave, {
+					radius: 64,
+					duration: 350,
+					color: this.primaryColor,
+					warnTime,
+				})
+			),
+			wait(400)
+		);
+	}
+
+	/**
+	 * SpiritBoss's dash: flash, then dash through the player three times,
+	 * crouching briefly before each so the player can sidestep. Afterward the
+	 * boss needs to rest.
+	 */
+	#createDash(): Creator {
+		const dash = (crouch: number) =>
+			seq(
+				act(Telegraph, {
+					duration: crouch,
+					squash: 0.2,
+					flashColor: this.primaryColor,
+				}),
+				act(DashTowardPlayer, {
+					speed: 220,
+					postAttackTime: 1500,
+					finishOnArrival: true,
+					targetPosition: () => this.#getDashTarget(),
+				})
+			);
+		return seq(
+			act(Telegraph, {
+				duration: 700,
+				shake: 1,
+				flashColor: 0xffffff,
+				sound: "holy",
+			}),
+			dash(800),
+			dash(650),
+			dash(650),
+			this.#rest()
+		);
+	}
+
+	/**
+	 * A little past the player, so the dash goes through them, unless they
+	 * are far enough away to be out of reach. Walls stop the dash early.
+	 */
+	#getDashTarget(): { x: number; y: number } {
+		const target = getPlayerOrThrow().body.center;
+		if (!this.body) {
+			return target;
+		}
+		const start = this.body.center;
+		const distance = Phaser.Math.Distance.BetweenPoints(start, target);
+		if (distance < 1) {
+			return target;
+		}
+		const along = Math.min(distance + dashOvershoot, maxDashLength) / distance;
+		return {
+			x: start.x + (target.x - start.x) * along,
+			y: start.y + (target.y - start.y) * along,
+		};
+	}
+
+	/**
+	 * Fans of fire like FireBoss's breath. The gaps alternate so the player has
+	 * to weave between them. Unlike the orbs, these aren't aimed.
+	 */
+	#createFireFans(): Creator {
+		return seq(
+			act(Telegraph, { duration: 700, squash: 0.15, flashColor: fireColor }),
+			...[
+				[-40, -20, 0, 20, 40],
+				[-30, -10, 10, 30],
+				[-40, -20, 0, 20, 40],
+			].map((spread) =>
+				act(RangedFireBall, {
+					speed: 100,
+					count: 1,
+					postAttackTime: 450,
+					spread,
+				})
+			),
+			this.#rest()
+		);
+	}
+
+	#createTeleportAttack(): Creator {
+		return seq(
+			act(TeleportToPlatform, 300, {
+				targetPosition: () => this.#getTeleportTarget(),
+			}),
+			random(
+				{},
+				this.#createSeedVolley(),
+				this.#createIceBeam(),
+				seq(
+					act(Telegraph, { duration: 700, shake: 1, dust: true }),
+					act(ThrowRocks, {
+						speed: 500,
+						rockCount: 4,
+						delayBeforeEnd: 600,
+						delayBetweenRocks: 500,
 					}),
-				});
-			case "summoncircle":
-				this.nextState = "walk";
-				return new SummonCircle(state, {
-					createMonster: () => {
-						if (!this.body) {
-							throw new Error("monster is invalid");
-						}
-						return new BlackOrb(
-							this.scene,
-							this.enemyManager,
-							this.body.center.x,
-							this.body.center.y
-						);
-					},
-				});
-			case "attack1":
-				this.nextState = "attack2";
-				return new BlackOrbAttack(state, orbSpeed, postOrbTime);
-			case "attack2":
-				this.nextState = "attack3";
-				return new BlackOrbAttack(state, orbSpeed, postOrbTime);
-			case "attack3":
-				this.nextState = "attack4";
-				return new BlackOrbAttack(state, orbSpeed, postOrbTime);
-			case "attack4":
-				this.nextState = "attack5";
-				return new BlackOrbAttack(state, orbSpeed, postOrbTime);
-			case "attack5":
-				this.nextState = "attack6";
-				return new BlackOrbAttack(state, orbSpeed, postOrbTime);
-			case "attack6":
-				this.nextState = "freeze";
-				return new BlackOrbAttack(state, orbSpeed, postOrbTime);
-			case "freeze":
-				this.nextState = this.chooseAttack1();
-				return new IceAttack(state);
-			case "teleport":
-				this.nextState = this.chooseAttack2();
-				return new TeleportToPlatform(state, 300);
-			case "vine1":
-				this.nextState = "vine2";
-				return new SeekingVine(state, 50, 350);
-			case "vine2":
-				this.nextState = "vine3";
-				return new SeekingVine(state, 50, 350);
-			case "vine3":
-				this.nextState = "summoncircle";
-				return new SeekingVine(state, 50, 350);
-			case "iceball1":
-				this.nextState = "iceball2";
-				return new RangedIceBall(state, 60, 350);
-			case "iceball2":
-				this.nextState = "iceball3";
-				return new RangedIceBall(state, 60, 350);
-			case "iceball3":
-				this.nextState = "iceball4";
-				return new IceBeam(state, 200);
-			case "iceball4":
-				this.nextState = "summoncircle";
-				return new RangedIceBall(state, 60, 350);
-			case "fireball1":
-				this.nextState = "fireball2";
-				return new RangedFireBall(state, {
-					speed: 180,
-					postAttackTime: 350,
-				});
-			case "fireball2":
-				this.nextState = "fireball3";
-				return new RangedFireBall(state, {
-					speed: 180,
-					postAttackTime: 350,
-				});
-			case "fireball3":
-				this.nextState = "fireball4";
-				return new RangedFireBall(state, {
-					speed: 180,
-					postAttackTime: 350,
-				});
-			case "fireball4":
-				this.nextState = "summoncircle";
-				return new RangedFireBall(state, {
-					speed: 180,
-					postAttackTime: 350,
-				});
-			case "slash":
-				this.nextState = "summoncircle";
-				return new SlashTowardPlayer(state, 180);
-			case "rocks":
-				this.nextState = "summoncircle";
-				return new ThrowRocks(state, {
-					speed: 500,
-					rockCount: 4,
-					delayBeforeEnd: 1000,
-					delayBetweenRocks: 500,
-				});
+					this.#rest()
+				)
+			)
+		);
+	}
+
+	/**
+	 * PlantBoss's seeds: they chase the player, stop and flash, then dash.
+	 * Knocking one back into the boss with the sword makes it rest longer.
+	 */
+	#createSeedVolley(): Creator {
+		return seq(
+			act(Telegraph, {
+				duration: 700,
+				squash: 0.15,
+				flashColor: seedColor,
+				sound: "plant",
+			}),
+			run(() => {
+				this.#wasHitBySeed = false;
+			}),
+			act(SeedVolley, {
+				count: 3,
+				delayBetweenSeeds: 550,
+				speed: 55,
+				onReflectHit: () => {
+					this.#wasHitBySeed = true;
+				},
+			}),
+			sel(
+				seq(
+					check(() => this.#wasHitBySeed),
+					this.#rest(3000)
+				),
+				this.#rest()
+			)
+		);
+	}
+
+	/**
+	 * IceBoss's beam: charge up, show where it will go, then fire there.
+	 */
+	#createIceBeam(): Creator {
+		let target: { x: number; y: number } | undefined;
+		return seq(
+			act(PowerUp),
+			act(LaserSight, {
+				isHidden: false,
+				fromCenter: true,
+				color: iceColor,
+				postAttackTime: 700,
+				onTarget: (aimedAt) => {
+					target = aimedAt;
+				},
+			}),
+			act(IceBeam, 150, { targetPosition: () => target }),
+			this.#rest()
+		);
+	}
+
+	/**
+	 * Drift slowly toward the player, staying on the open floor, so the
+	 * player decides when to close in instead of chasing the boss around.
+	 */
+	#createDrift(): Creator {
+		return act(DashTowardPlayer, {
+			speed: 45,
+			postAttackTime: 1500,
+			finishOnArrival: true,
+			targetPosition: () => this.#getDriftTarget(),
+		});
+	}
+
+	/**
+	 * Rest so the player can attack. Hits during a rest don't count toward
+	 * the counter blast.
+	 */
+	#rest(duration = restTime): Creator {
+		return seq(
+			run(() => {
+				this.#isResting = true;
+			}),
+			act(Tired, { duration, pushable: false, statusIcon: 0 }),
+			run(() => {
+				this.#isResting = false;
+				this.#recentHits = [];
+			})
+		);
+	}
+
+	updateAfterHit() {
+		if (this.#isResting || this.hitPoints <= 0) {
+			return;
 		}
+		const now = this.scene.time.now;
+		this.#recentHits = [
+			...this.#recentHits.filter((time) => now - time < counterWindow),
+			now,
+		];
+		if (this.#recentHits.length < counterHits || this.#counter) {
+			return;
+		}
+		// Piling on outside of a rest makes the boss blast the player away.
+		this.#recentHits = [];
+		this.#counter = new Shockwave("counter", {
+			radius: 48,
+			duration: 300,
+			warnTime: 500,
+			color: this.primaryColor,
+		});
+		this.#counter.init(this, () => {
+			this.#counter = undefined;
+		});
+	}
+
+	#getDriftTarget(): { x: number; y: number } | undefined {
+		if (!this.body) {
+			return undefined;
+		}
+		const player = getPlayerOrThrow().body.center;
+		const start = this.body.center;
+		const distance = Phaser.Math.Distance.BetweenPoints(start, player);
+		const stopShort = Math.min(driftStopDistance, distance);
+		const aim =
+			distance < 1
+				? player
+				: {
+						x: player.x - ((player.x - start.x) / distance) * stopShort,
+						y: player.y - ((player.y - start.y) / distance) * stopShort,
+					};
+		return this.#getNearestOpenFloor(aim);
+	}
+
+	/**
+	 * One of the platforms on the open floor, preferring ones that aren't too
+	 * close to the player and never the one the boss is already on. The
+	 * position is for the sprite (not its body) since that's what the
+	 * teleport moves.
+	 */
+	#getTeleportTarget(): { x: number; y: number } | undefined {
+		if (!this.body) {
+			return undefined;
+		}
+		const player = getPlayerOrThrow().body.center;
+		const here = this.body.center;
+		const others = this.#getOpenFloorPlatforms().filter(
+			(platform) =>
+				Phaser.Math.Distance.BetweenPoints(platform, here) > platformSize
+		);
+		const awayFromPlayer = others.filter(
+			(platform) =>
+				Phaser.Math.Distance.BetweenPoints(platform, player) >=
+				teleportMinDistance
+		);
+		const platform = Phaser.Utils.Array.GetRandom(
+			awayFromPlayer.length > 0 ? awayFromPlayer : others
+		);
+		if (!platform) {
+			return undefined;
+		}
+		return {
+			x: platform.x - (this.body.center.x - this.x),
+			y: platform.y - (this.body.center.y - this.y),
+		};
+	}
+
+	/**
+	 * The center of each platform on the open floor. Platforms are blocks of
+	 * tiles, so each is found by its top-left tile.
+	 */
+	#getOpenFloorPlatforms(): Array<{ x: number; y: number }> {
+		const isPlatform = (tile: Phaser.Tilemaps.Tile | null | undefined) =>
+			Boolean(
+				tile && isTileWithPropertiesObject(tile) && tile.properties.isPlatform
+			);
+		const map = getMap();
+		return this.#getOpenFloor()
+			.filter(
+				(tile) =>
+					isPlatform(tile) &&
+					!isPlatform(map.getTileAt(tile.x - 1, tile.y, false, "Background")) &&
+					!isPlatform(map.getTileAt(tile.x, tile.y - 1, false, "Background"))
+			)
+			.map((tile) => {
+				let width = 1;
+				while (
+					isPlatform(map.getTileAt(tile.x + width, tile.y, false, "Background"))
+				) {
+					width++;
+				}
+				let height = 1;
+				while (
+					isPlatform(
+						map.getTileAt(tile.x, tile.y + height, false, "Background")
+					)
+				) {
+					height++;
+				}
+				return {
+					x: tile.pixelX + (width * tile.width) / 2,
+					y: tile.pixelY + (height * tile.height) / 2,
+				};
+			});
+	}
+
+	#getNearestOpenFloor(point: {
+		x: number;
+		y: number;
+	}): { x: number; y: number } | undefined {
+		let nearest: { x: number; y: number } | undefined;
+		let nearestDistance = Infinity;
+		this.#getOpenFloor().forEach((tile) => {
+			const center = { x: tile.getCenterX(), y: tile.getCenterY() };
+			const distance = Phaser.Math.Distance.BetweenPoints(center, point);
+			if (distance < nearestDistance) {
+				nearestDistance = distance;
+				nearest = center;
+			}
+		});
+		return nearest;
+	}
+
+	/**
+	 * The floor the player can reach from where the boss starts without using
+	 * any powers. The rest of the room (behind lava, spirit walls, holes, or
+	 * crates) is saved for special moments.
+	 */
+	#getOpenFloor(): Phaser.Tilemaps.Tile[] {
+		if (this.#openFloor) {
+			return this.#openFloor;
+		}
+		const map = getMap();
+		const room = getActiveRoom();
+		const start = map.getTileAtWorldXY(
+			this.#spawnPosition.x,
+			this.#spawnPosition.y,
+			false,
+			undefined,
+			"Background"
+		);
+		if (!room || !start) {
+			return [];
+		}
+		const left = map.worldToTileX(room.x ?? 0) ?? 0;
+		const top = map.worldToTileY(room.y ?? 0) ?? 0;
+		const right = map.worldToTileX((room.x ?? 0) + (room.width ?? 0) - 1) ?? 0;
+		const bottom =
+			map.worldToTileY((room.y ?? 0) + (room.height ?? 0) - 1) ?? 0;
+		const tiles: Phaser.Tilemaps.Tile[] = [];
+		// Crates can be burned but they come back, so treat them like walls.
+		const seen = new Set<string>(
+			this.scene.children.list
+				.filter(
+					(child): child is Phaser.GameObjects.Sprite =>
+						child instanceof Phaser.GameObjects.Sprite &&
+						child.active &&
+						Boolean(child.data?.get("affectedByFireCard"))
+				)
+				.map(
+					(crate) => `${map.worldToTileX(crate.x)},${map.worldToTileY(crate.y)}`
+				)
+		);
+		const queue = [start];
+		while (queue.length > 0) {
+			const tile = queue.shift();
+			if (!tile) {
+				break;
+			}
+			const key = `${tile.x},${tile.y}`;
+			if (seen.has(key)) {
+				continue;
+			}
+			seen.add(key);
+			if (
+				tile.x < left ||
+				tile.x > right ||
+				tile.y < top ||
+				tile.y > bottom ||
+				!this.#isOpenFloorAt(tile.x, tile.y)
+			) {
+				continue;
+			}
+			tiles.push(tile);
+			[
+				[1, 0],
+				[-1, 0],
+				[0, 1],
+				[0, -1],
+			].forEach(([dx, dy]) => {
+				const next = map.getTileAt(
+					tile.x + dx,
+					tile.y + dy,
+					false,
+					"Background"
+				);
+				if (next) {
+					queue.push(next);
+				}
+			});
+		}
+		this.#openFloor = tiles;
+		return tiles;
+	}
+
+	#isOpenFloorAt(x: number, y: number): boolean {
+		const map = getMap();
+		const background = map.getTileAt(x, y, false, "Background");
+		if (!background) {
+			return false;
+		}
+		if (
+			isTileWithPropertiesObject(background) &&
+			(background.properties.collides ||
+				background.properties.isLava ||
+				background.properties.isHole)
+		) {
+			return false;
+		}
+		return !map.getTileAt(x, y, false, "Stuff")?.collides;
 	}
 
 	updateAfterBehavior() {
@@ -299,25 +720,25 @@ export class FinalBoss extends BaseMonster {
 			throw new Error("Could not update monster");
 		}
 
-		Phaser.Actions.PlaceOnCircle(
-			circleData.effects,
-			new Phaser.Geom.Circle(this.body.center.x, this.body.center.y, 40)
+		// Keep our own angle rather than rotating the orbs from where they are
+		// so that they follow the boss while it moves.
+		const delta = this.scene.game.loop.delta;
+		this.#orbAngle = Phaser.Math.Angle.Wrap(
+			this.#orbAngle +
+				Phaser.Math.DegToRad(orbSpinDegreesPerSecond) * (delta / 1000)
 		);
-		// NOTE: this rotation doesn't quite work right when this sprite has a
-		// velocity, so we need PlaceOnCircle but then the effects never actually
-		// rotate.
-		Phaser.Actions.RotateAroundDistance(
-			circleData.effects,
-			this.body.center,
-			Phaser.Math.DegToRad(1),
-			40
-		);
-	}
-
-	isHittable(): boolean {
-		return (
-			this.getCurrentState() !== "initial" &&
-			!this.getCurrentState()?.includes("roar")
+		const center = this.body.center;
+		circleData.effects.forEach(
+			(orb: Phaser.GameObjects.Sprite, index: number) => {
+				if (!orb.active) {
+					return;
+				}
+				const angle = this.#orbAngle + (index * Math.PI * 2) / orbSlots;
+				orb.setPosition(
+					center.x + Math.cos(angle) * orbRadius,
+					center.y + Math.sin(angle) * orbRadius
+				);
+			}
 		);
 	}
 }
