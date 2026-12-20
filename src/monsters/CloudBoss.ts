@@ -7,15 +7,8 @@ import {
 	RandomlyWalk,
 	SwoopAttack,
 } from "../lib/behaviors";
+import { act, loop, once, seq, tree } from "../lib/behaviorTree";
 import { BaseMonster } from "./BaseMonster";
-
-type AllStates =
-	| "initial"
-	| "roar1"
-	| "walk"
-	| "attack1"
-	| "attack2"
-	| "attack3";
 
 export class CloudBoss extends BaseMonster {
 	hitPoints: number = 60;
@@ -42,8 +35,8 @@ export class CloudBoss extends BaseMonster {
 		this.data.set(DataKeys.Flying, true);
 	}
 
-	getInitialState(): AllStates {
-		return "initial";
+	getInitialState() {
+		return "main";
 	}
 
 	initSprites() {
@@ -107,53 +100,29 @@ export class CloudBoss extends BaseMonster {
 		return true;
 	}
 
-	constructNewBehaviorFor(state: AllStates) {
-		switch (state) {
-			case "initial":
-				this.nextState = "roar1";
-				return new WaitForActive(state);
-			case "roar1":
-				this.nextState = "attack1";
-				return new Roar(state);
-			case "walk":
-				this.body?.stop();
-				this.nextState = "attack1";
-				return new RandomlyWalk(state, {
+	constructNewBehaviorFor(state: string) {
+		const swoop = act(SwoopAttack, {
+			awareDistance: 600,
+			speed: 250,
+			maxSpeed: 850,
+			followTime: 2000,
+		});
+		return tree(
+			state,
+			loop(
+				once(
+					"intro",
+					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
+				),
+				swoop,
+				swoop,
+				swoop,
+				act(RandomlyWalk, {
 					speed: 30,
 					minWalkTime: 2200,
 					maxWalkTime: 3000,
-				});
-			case "attack1":
-				this.nextState = "attack2";
-				return new SwoopAttack(state, {
-					awareDistance: 600,
-					speed: 250,
-					maxSpeed: 850,
-					followTime: 2000,
-				});
-			case "attack2":
-				this.nextState = "attack3";
-				return new SwoopAttack(state, {
-					awareDistance: 600,
-					speed: 250,
-					maxSpeed: 850,
-					followTime: 2000,
-				});
-			case "attack3":
-				this.nextState = "walk";
-				return new SwoopAttack(state, {
-					awareDistance: 600,
-					speed: 250,
-					maxSpeed: 850,
-					followTime: 2000,
-				});
-		}
-	}
-
-	isHittable(): boolean {
-		return (
-			this.getCurrentState() !== "initial" &&
-			!this.getCurrentState()?.includes("roar")
+				})
+			)
 		);
 	}
 }

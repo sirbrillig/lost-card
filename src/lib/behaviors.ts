@@ -6092,6 +6092,7 @@ export class SwoopAttack implements Behavior {
 	#speed: number = 10;
 	#maxSpeed: number = 30;
 	#lastDistance = 0;
+	#timer: Phaser.Time.TimerEvent | undefined;
 	walkSound: Sound;
 
 	constructor(
@@ -6133,7 +6134,7 @@ export class SwoopAttack implements Behavior {
 		});
 
 		if (this.#followTime) {
-			sprite.scene.time.addEvent({
+			this.#timer = sprite.scene.time.addEvent({
 				delay: this.#followTime,
 				callback: () => {
 					sprite?.body?.setVelocity(0);
@@ -6206,6 +6207,13 @@ export class SwoopAttack implements Behavior {
 			},
 			true
 		);
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+		this.walkSound?.stop();
+		this.walkSound?.destroy();
 	}
 }
 
