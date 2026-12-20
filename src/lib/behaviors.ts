@@ -899,17 +899,22 @@ export class LeftRightMarch implements Behavior {
 
 export class RandomTeleport implements Behavior {
 	#postTeleportDelay = 1000;
+	#minDistanceFromPlayer = 0;
 	name: string;
 
 	constructor(
 		name: string,
 		config?: {
 			postTeleportDelay?: number;
+			// Land at least this far from the player (if there's room).
+			minDistanceFromPlayer?: number;
 		}
 	) {
 		this.name = name;
 		this.#postTeleportDelay =
 			config?.postTeleportDelay ?? this.#postTeleportDelay;
+		this.#minDistanceFromPlayer =
+			config?.minDistanceFromPlayer ?? this.#minDistanceFromPlayer;
 	}
 
 	init(
@@ -972,6 +977,8 @@ export class RandomTeleport implements Behavior {
 		}
 		system.teleportWithPhysicsCheck(sprite, roomObject, {
 			collisionLayers: [landLayer.tilemapLayer, stuffLayer.tilemapLayer],
+			awayFrom: getPlayerOrThrow().body.center,
+			minDistance: this.#minDistanceFromPlayer,
 		});
 
 		const effect2 = sprite.scene.add.sprite(
@@ -1327,6 +1334,7 @@ export class Telegraph implements Behavior {
 	#flashColor: number | undefined;
 	#dust: boolean = false;
 	#soundKey: string | undefined;
+	#chargeColor: number | undefined;
 
 	#sprite: Phaser.GameObjects.Sprite | undefined;
 	#original: { scaleX: number; scaleY: number } | undefined;
@@ -1336,6 +1344,7 @@ export class Telegraph implements Behavior {
 	#timers: Phaser.Time.TimerEvent[] = [];
 	#sound: Phaser.Sound.BaseSound | undefined;
 	#dustEmitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined;
+	#chargeEmitter: Phaser.GameObjects.Particles.ParticleEmitter | undefined;
 
 	constructor(
 		name: string,
@@ -1346,6 +1355,10 @@ export class Telegraph implements Behavior {
 			flashColor?: number;
 			dust?: boolean;
 			sound?: string;
+			// Glowing sparks of this color rush in to the sprite and it releases a
+			// shockwave of light at the end. Effects aren't hidden in dark rooms,
+			// so this can be seen from anywhere.
+			charge?: number;
 		}
 	) {
 		this.name = name;
@@ -1355,6 +1368,7 @@ export class Telegraph implements Behavior {
 		this.#flashColor = config?.flashColor;
 		this.#dust = config?.dust ?? this.#dust;
 		this.#soundKey = config?.sound;
+		this.#chargeColor = config?.charge;
 	}
 
 	init(
@@ -1454,12 +1468,76 @@ export class Telegraph implements Behavior {
 			this.#sound.play();
 		}
 
+		if (this.#chargeColor !== undefined) {
+			this.#charge(sprite, this.#chargeColor);
+		}
+
 		this.#timers.push(
 			sprite.scene.time.addEvent({
 				delay: this.#duration,
 				callback: () => {
 					this.#restore();
 					goToNextState();
+				},
+			})
+		);
+	}
+
+	#charge(
+		sprite: Phaser.Types.Physics.Arcade.SpriteWithDynamicBody,
+		color: number
+	): void {
+		const center = { x: sprite.body.center.x, y: sprite.body.center.y };
+		const radius = 40;
+		this.#chargeEmitter = sprite.scene.add.particles(
+			center.x,
+			center.y,
+			"monster_explode1",
+			{
+				frame: [1, 2],
+				emitZone: {
+					type: "edge",
+					source: new Phaser.Geom.Circle(0, 0, radius),
+					quantity: 24,
+				},
+				moveToX: 0,
+				moveToY: 0,
+				lifespan: 350,
+				scale: { start: 0.6, end: 0.2 },
+				alpha: { start: 0.3, end: 1 },
+				tint: color,
+				blendMode: Phaser.BlendModes.ADD,
+				frequency: 30,
+				quantity: 2,
+			}
+		);
+		this.#chargeEmitter.setDepth(config.effectDepth);
+
+		// The shockwave is its own object so it can outlive the telegraph.
+		const flashTime = 120;
+		this.#timers.push(
+			sprite.scene.time.addEvent({
+				delay: Math.max(0, this.#duration - flashTime),
+				callback: () => {
+					const ring = sprite.scene.add.circle(
+						center.x,
+						center.y,
+						radius,
+						color,
+						0.25
+					);
+					ring.setStrokeStyle(3, 0xffffff, 1);
+					ring.setDepth(config.effectDepth);
+					ring.setBlendMode(Phaser.BlendModes.ADD);
+					ring.setScale(0.2);
+					sprite.scene.tweens.add({
+						targets: ring,
+						scale: 1.3,
+						alpha: 0,
+						duration: 350,
+						ease: "Cubic.easeOut",
+						onComplete: () => ring.destroy(),
+					});
 				},
 			})
 		);
@@ -1479,6 +1557,8 @@ export class Telegraph implements Behavior {
 		this.#sound = undefined;
 		stopAndDestroyEmitter(this.#dustEmitter);
 		this.#dustEmitter = undefined;
+		stopAndDestroyEmitter(this.#chargeEmitter);
+		this.#chargeEmitter = undefined;
 
 		const sprite = this.#sprite;
 		if (!sprite?.scene) {
@@ -6745,10 +6825,16 @@ export class Repeat implements Behavior {
  * Darken the room (so the player can only see what's near them) while the
  * child runs. The lights come back on when it finishes or is interrupted, eg:
  * if the monster dies or the player leaves the room.
+ *
+ * With `glowColor` the monster trails faint wisps of that color, which (like
+ * other effects) aren't hidden by the dark, so the player can tell where it
+ * is.
  */
 export class InDarkness implements Behavior {
 	name: string;
 	#creator: () => Behavior;
+	#glowColor: number | undefined;
+	#glow: Phaser.GameObjects.Particles.ParticleEmitter | undefined;
 	#behavior: Behavior | undefined;
 	#goToNextState: BehaviorCompleteCallback;
 	#sprite: Phaser.GameObjects.Sprite;
@@ -6758,10 +6844,12 @@ export class InDarkness implements Behavior {
 		name: string,
 		config: {
 			creator: () => Behavior;
+			glowColor?: number;
 		}
 	) {
 		this.name = name;
 		this.#creator = config.creator;
+		this.#glowColor = config.glowColor;
 	}
 
 	init(
@@ -6773,6 +6861,21 @@ export class InDarkness implements Behavior {
 		this.#enemyManager = enemyManager;
 		this.#goToNextState = goToNextState;
 		MainEvents.emit(Events.MakeRoomDark);
+		if (this.#glowColor !== undefined) {
+			this.#glow = sprite.scene.add.particles(0, 0, "monster_explode1", {
+				frame: [1, 2],
+				follow: sprite,
+				followOffset: { x: 0, y: -4 },
+				lifespan: 1100,
+				speed: { min: 8, max: 25 },
+				scale: { start: 0.7, end: 0 },
+				alpha: { start: 1, end: 0 },
+				tint: this.#glowColor,
+				blendMode: Phaser.BlendModes.ADD,
+				frequency: 35,
+			});
+			this.#glow.setDepth(config.effectDepth);
+		}
 		this.#behavior = this.#creator();
 		this.#behavior.init(
 			this.#sprite,
@@ -6800,6 +6903,8 @@ export class InDarkness implements Behavior {
 		}
 		this.#behavior.cleanUp?.(this.#sprite, this.#enemyManager);
 		this.#behavior = undefined;
+		this.#glow?.destroy();
+		this.#glow = undefined;
 		MainEvents.emit(Events.MakeRoomLight);
 	}
 }

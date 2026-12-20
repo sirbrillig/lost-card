@@ -160,9 +160,14 @@ export function run(action: () => void): Creator {
 
 /**
  * Run children in order with the room dark, turning the lights back on after.
+ * The monster trails wisps of `glowColor` (if set) so it can be seen.
  */
-export function dark(...creators: Creator[]): Creator {
-	return () => new InDarkness(nodeName, { creator: seq(...creators) });
+export function dark(
+	options: { glowColor?: number },
+	...creators: Creator[]
+): Creator {
+	return () =>
+		new InDarkness(nodeName, { ...options, creator: seq(...creators) });
 }
 
 /**

@@ -7,22 +7,29 @@ import {
 	RandomlyWalk,
 	SlashTowardPlayer,
 	RandomTeleport,
-	Idle,
 	FireWall,
 	Leap,
 	FollowPlayer,
+	DashTowardPlayer,
+	Telegraph,
+	Tired,
 } from "../lib/behaviors";
 import {
 	type Creator,
 	act,
+	cycle,
 	dark,
 	loop,
 	once,
 	run,
+	sel,
 	seq,
 	tree,
 } from "../lib/behaviorTree";
 import { BaseMonster } from "./BaseMonster";
+
+// A pale version of the boss's color that stands out in the dark.
+const spiritColor = 0x9ff5dc;
 
 export class SpiritBoss extends BaseMonster {
 	hitPoints: number = 80;
@@ -112,11 +119,21 @@ export class SpiritBoss extends BaseMonster {
 					"intro",
 					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
 				),
-				act(RandomlyWalk, { speed: 60, minWalkTime: 1000, maxWalkTime: 4000 }),
+				this.#createPhaseOneCycle()
+			)
+		);
+	}
+
+	/**
+	 * Attacks happen in a fixed order so the player can learn them.
+	 */
+	#createPhaseOneCycle(): Creator {
+		return seq(
+			act(RandomlyWalk, { speed: 60, minWalkTime: 1000, maxWalkTime: 2500 }),
+			cycle(
 				this.#createFireWalls(),
-				act(Idle, "down", 1500),
-				this.#createAmbush(),
-				act(Idle, "down", 3200)
+				this.#createSpectralDash(),
+				this.#createAmbush()
 			)
 		);
 	}
@@ -124,9 +141,21 @@ export class SpiritBoss extends BaseMonster {
 	/**
 	 * Leap into the alcove at the top of the room, out of reach, and send walls
 	 * of flame across the whole room. The player can only get through them
-	 * with the spirit card.
+	 * with the spirit card. Markers show where each wall will come from, and
+	 * the second follows the first closely enough that one spirit card covers
+	 * both for a player standing near the middle.
+	 *
+	 * The boss leaps back while the walls are still crossing and lands worn
+	 * out, so a player who is still a spirit can hit it.
 	 */
 	#createFireWalls(): Creator {
+		const wall = (direction: "left" | "right", postAttackTime: number) =>
+			act(FireWall, {
+				postAttackTime,
+				direction,
+				colorTint: this.primaryColor,
+				telegraphTime: 900,
+			});
 		return seq(
 			run(() => {
 				this.#homePosition.x = this.x;
@@ -134,35 +163,89 @@ export class SpiritBoss extends BaseMonster {
 				this.#isInAlcove = true;
 			}),
 			act(Leap, { targetPosition: this.#getJumpTarget() }),
-			act(FireWall, {
-				postAttackTime: 1000,
-				direction: "right",
-				colorTint: this.primaryColor,
-			}),
-			act(FireWall, {
-				postAttackTime: 6000,
-				direction: "left",
-				colorTint: this.primaryColor,
-			}),
+			wall("right", 100),
+			wall("left", 1800),
 			run(() => {
 				this.#isInAlcove = false;
 			}),
-			act(Leap, { targetPosition: this.#homePosition })
+			act(Leap, { targetPosition: this.#homePosition, shakeOnLand: true }),
+			act(Tired, { duration: 1500, pushable: false, statusIcon: 0 })
 		);
 	}
 
 	/**
-	 * In the dark, teleport somewhere, creep up on the player, and slash.
+	 * Fade into a ghost and dash through the player three times, crouching
+	 * briefly before each so the player can sidestep (or use the spirit card).
+	 * Afterward the boss is solid again and needs to rest.
+	 */
+	#createSpectralDash(): Creator {
+		const dash = (crouchTime: number) =>
+			seq(
+				act(Telegraph, {
+					duration: crouchTime,
+					squash: 0.2,
+					flashColor: this.primaryColor,
+				}),
+				// Keep going past the player. (Not `stopOnWall`, which fails when
+				// it doesn't hit a wall.)
+				act(DashTowardPlayer, {
+					speed: 220,
+					postAttackTime: 700,
+					doNotStop: true,
+				})
+			);
+		return seq(
+			act(Telegraph, {
+				duration: 700,
+				shake: 1,
+				flashColor: 0xffffff,
+				sound: "holy",
+			}),
+			run(() => this.setAlpha(0.5)),
+			// Always become solid again, even if a dash fails.
+			sel(
+				seq(dash(500), dash(400), dash(400)),
+				run(() => undefined)
+			),
+			run(() => this.setAlpha(1)),
+			act(Tired, { duration: 1300, pushable: false })
+		);
+	}
+
+	/**
+	 * In the dark, three times: teleport somewhere, creep up on the player, and
+	 * slash. When the lights come back the boss is worn out.
+	 *
+	 * The player can only see a little way in the dark, so the boss trails
+	 * glowing wisps and gathers a burst of light before slashing.
 	 */
 	#createAmbush(): Creator {
-		return dark(
-			act(RandomTeleport),
-			act(FollowPlayer, { stopWhenCloseDistance: 35, speed: 20 }),
-			act(Idle, "down", 2200),
-			act(SlashTowardPlayer, 140),
-			act(SlashTowardPlayer, 140),
-			act(Idle, "down", 600),
-			act(SlashTowardPlayer, 140)
+		// Vanish, creep up on the player from somewhere else, then charge up and
+		// slash. Teleporting first means the boss always has to creep in again
+		// rather than slashing again from right where the last slash ended.
+		const stalk = () =>
+			seq(
+				act(RandomTeleport, {
+					postTeleportDelay: 400,
+					minDistanceFromPlayer: 90,
+				}),
+				act(FollowPlayer, {
+					stopWhenCloseDistance: 35,
+					speed: 20,
+					followTime: 2500,
+				}),
+				act(Telegraph, {
+					duration: 1000,
+					shake: 1,
+					charge: spiritColor,
+					sound: "ice-charge",
+				}),
+				act(SlashTowardPlayer, 140)
+			);
+		return seq(
+			act(Telegraph, { duration: 800, flashColor: this.primaryColor }),
+			dark({ glowColor: spiritColor }, stalk(), stalk(), stalk()),
+			act(Tired, { duration: 2000, pushable: false, statusIcon: 0 })
 		);
 	}
 

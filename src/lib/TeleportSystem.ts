@@ -2,6 +2,9 @@ export interface TeleportOptions {
 	maxAttempts?: number;
 	padding?: number;
 	collisionLayers?: Phaser.Tilemaps.TilemapLayer[];
+	// Only land at least `minDistance` from this point (if there's room).
+	awayFrom?: { x: number; y: number };
+	minDistance?: number;
 }
 
 export class TeleportSystem {
@@ -48,7 +51,13 @@ export class TeleportSystem {
 		roomObject: Phaser.Types.Tilemaps.TiledObject,
 		options: TeleportOptions = {}
 	): boolean {
-		const { maxAttempts = 100, padding = 16, collisionLayers = [] } = options;
+		const {
+			maxAttempts = 100,
+			padding = 16,
+			collisionLayers = [],
+			awayFrom,
+			minDistance = 0,
+		} = options;
 		if (
 			!roomObject.x ||
 			!roomObject.y ||
@@ -62,6 +71,9 @@ export class TeleportSystem {
 		const minY = roomObject.y + padding;
 		const maxX = roomObject.x + roomObject.width - padding;
 		const maxY = roomObject.y + roomObject.height - padding;
+
+		// If no open spot is far enough away, use the farthest one found.
+		let fallback: { x: number; y: number; distance: number } | undefined;
 
 		for (let attempt = 0; attempt < maxAttempts; attempt++) {
 			const randomX = Phaser.Math.Between(minX, maxX);
@@ -85,6 +97,16 @@ export class TeleportSystem {
 			// Clean up test body
 			testBody.destroy();
 
+			const distance = awayFrom
+				? Phaser.Math.Distance.Between(randomX, randomY, awayFrom.x, awayFrom.y)
+				: Infinity;
+			if (isValid && distance < minDistance) {
+				if (!fallback || distance > fallback.distance) {
+					fallback = { x: randomX, y: randomY, distance };
+				}
+				isValid = false;
+			}
+
 			if (isValid) {
 				creature.x = randomX;
 				creature.y = randomY;
@@ -93,6 +115,12 @@ export class TeleportSystem {
 				// );
 				return true;
 			}
+		}
+
+		if (fallback) {
+			creature.x = fallback.x;
+			creature.y = fallback.y;
+			return true;
 		}
 
 		console.warn(
