@@ -7,6 +7,7 @@ import {
 	RangedFireBall,
 	FireBallRing,
 	Leap,
+	RootEruption,
 	Telegraph,
 	Tired,
 	WalkPath,
@@ -14,22 +15,32 @@ import {
 import {
 	type Creator,
 	act,
+	check,
 	cycle,
 	loop,
 	once,
+	parallel,
+	random,
 	run,
+	sel,
 	seq,
 	tree,
+	wait,
 } from "../lib/behaviorTree";
 import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { BaseMonster } from "./BaseMonster";
 
 const fireColor = 0xff8a00;
 
+// The player's fire power only reaches a few tiles, so a player this close to
+// the lava (center to the nearest lava tile) is probably trying to burn the
+// boss across it.
+const nearLavaRange = 40;
+
 type TilePosition = { x: number; y: number };
 
 export class FireBoss extends BaseMonster {
-	hitPoints: number = 80;
+	hitPoints: number = 110;
 	primaryColor = 0xb80000;
 	isBoss = true;
 	// Where to leap back to after leaping at the player. Leap keeps a reference
@@ -116,7 +127,14 @@ export class FireBoss extends BaseMonster {
 					"intro",
 					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
 				),
-				this.#createPhaseOneCycle()
+				sel(
+					seq(
+						check(() => this.getHealthRatio() <= 0.5),
+						once("enrage", this.#createEnrage()),
+						this.#createPhaseTwoCycle()
+					),
+					this.#createPhaseOneCycle()
+				)
 			)
 		);
 	}
@@ -136,11 +154,111 @@ export class FireBoss extends BaseMonster {
 	}
 
 	/**
+	 * At half health the boss roars and fire erupts toward the player.
+	 */
+	#createEnrage(): Creator {
+		return seq(
+			act(Roar),
+			// The roar stuns the player so give them a moment to get moving.
+			wait(400),
+			this.#createEruption()
+		);
+	}
+
+	/**
+	 * Phase two has short walks and attacks picked at random (never the same
+	 * one twice in a row) based on where the player is. A player waiting by the
+	 * lava to burn the boss mostly gets attacks that reach across it; one who
+	 * stays back gets leapt on.
+	 */
+	#createPhaseTwoCycle(): Creator {
+		return seq(
+			act(RandomlyWalk, { speed: 70, minWalkTime: 600, maxWalkTime: 1200 }),
+			sel(
+				seq(
+					check(() => this.#isPlayerNearLava()),
+					random(
+						{ avoidRepeatKey: "fire-phase-two-near-attack" },
+						{ weight: 2, creator: this.#createEruption() },
+						{ weight: 2, creator: this.#createTripleBreath() },
+						// Sometimes leap out anyway so a player camping by the lava
+						// still has to move.
+						{ weight: 1, creator: this.#createDoubleLeapAttack() }
+					)
+				),
+				random(
+					{ avoidRepeatKey: "fire-phase-two-far-attack" },
+					this.#createDoubleLeapAttack(),
+					this.#createEruption(),
+					this.#createVolley()
+				)
+			)
+		);
+	}
+
+	#isPlayerNearLava(): boolean {
+		const player = getPlayerOrThrow();
+		const tiles = getMap().getTilesWithinShape(
+			new Phaser.Geom.Circle(
+				player.body.center.x,
+				player.body.center.y,
+				nearLavaRange
+			),
+			undefined,
+			undefined,
+			"Background"
+		);
+		return (tiles ?? []).some(
+			(tile) => isTileWithPropertiesObject(tile) && tile.properties.isLava
+		);
+	}
+
+	/**
+	 * Lines of fire burst from the ground toward the player, each aimed at
+	 * wherever the player went.
+	 */
+	#createEruption(): Creator {
+		const eruption = act(RootEruption, {
+			count: 18,
+			color: fireColor,
+			appearance: "fire",
+		});
+		return seq(
+			act(Telegraph, {
+				duration: 600,
+				shake: 1,
+				dust: true,
+				flashColor: fireColor,
+			}),
+			parallel(eruption, seq(wait(900), eruption), seq(wait(1800), eruption))
+		);
+	}
+
+	/**
 	 * Walk to the edge of the lava closest to the player and breathe a fan of
 	 * fire across it. Afterward the boss catches its breath right at the edge,
 	 * close enough for the player to burn it.
 	 */
 	#createBreath(): Creator {
+		return this.#createBreathWith([[-40, -20, 0, 20, 40]], 1300);
+	}
+
+	/**
+	 * Three fans whose gaps alternate, so the player has to weave between
+	 * them, and a shorter rest afterward.
+	 */
+	#createTripleBreath(): Creator {
+		return this.#createBreathWith(
+			[
+				[-40, -20, 0, 20, 40],
+				[-30, -10, 10, 30],
+				[-40, -20, 0, 20, 40],
+			],
+			1100
+		);
+	}
+
+	#createBreathWith(fans: number[][], restTime: number): Creator {
 		return seq(
 			act(WalkPath, { speed: 70, path: () => this.#getPathToEdge() }),
 			act(Telegraph, {
@@ -148,13 +266,15 @@ export class FireBoss extends BaseMonster {
 				squash: 0.15,
 				flashColor: fireColor,
 			}),
-			act(RangedFireBall, {
-				speed: 100,
-				count: 1,
-				postAttackTime: 400,
-				spread: [-40, -20, 0, 20, 40],
-			}),
-			act(Tired, { duration: 1300, pushable: false })
+			...fans.map((spread) =>
+				act(RangedFireBall, {
+					speed: 100,
+					count: 1,
+					postAttackTime: 450,
+					spread,
+				})
+			),
+			act(Tired, { duration: restTime, pushable: false })
 		);
 	}
 
@@ -171,15 +291,32 @@ export class FireBoss extends BaseMonster {
 	 * home.
 	 */
 	#createLeapAttack(): Creator {
+		return this.#createLeaps(1);
+	}
+
+	/**
+	 * Leap twice, landing on the player each time, before resting.
+	 */
+	#createDoubleLeapAttack(): Creator {
+		return this.#createLeaps(2);
+	}
+
+	#createLeaps(count: number): Creator {
+		const leap = (crouchTime: number) =>
+			seq(
+				act(Telegraph, { duration: crouchTime, squash: 0.3, dust: true }),
+				act(Leap, { shakeOnLand: true }),
+				act(FireBallRing, { speed: 70, postAttackTime: 500, count: 14 })
+			);
 		return seq(
 			run(() => {
 				this.#homePosition.x = this.x;
 				this.#homePosition.y = this.y;
 				this.data.set(DataKeys.EnemyTouchDamage, 2);
 			}),
-			act(Telegraph, { duration: 600, squash: 0.3, dust: true }),
-			act(Leap, { shakeOnLand: true }),
-			act(FireBallRing, { speed: 70, postAttackTime: 500, count: 14 }),
+			leap(600),
+			// Later leaps follow quickly; the crouch still warns that it's coming.
+			...Array.from({ length: count - 1 }, () => leap(400)),
 			act(Tired, { duration: 2200, pushable: false, statusIcon: 0 }),
 			act(Leap, { targetPosition: this.#homePosition, shakeOnLand: true }),
 			run(() => {

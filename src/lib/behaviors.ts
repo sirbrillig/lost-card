@@ -2980,6 +2980,7 @@ export class RootEruption implements Behavior {
 	#radius = 9;
 	#color = 0x5aa02c;
 	#angleOffsets = [0];
+	#appearance: "thorns" | "fire" = "thorns";
 
 	#effects: Phaser.GameObjects.GameObject[] = [];
 	#tweens: Phaser.Tweens.Tween[] = [];
@@ -2998,6 +2999,8 @@ export class RootEruption implements Behavior {
 			color?: number;
 			// One line per offset, in degrees away from the player.
 			angleOffsets?: number[];
+			// What bursts out of the ground.
+			appearance?: "thorns" | "fire";
 		}
 	) {
 		this.name = name;
@@ -3008,6 +3011,7 @@ export class RootEruption implements Behavior {
 		this.#radius = config?.radius ?? this.#radius;
 		this.#color = config?.color ?? this.#color;
 		this.#angleOffsets = config?.angleOffsets ?? this.#angleOffsets;
+		this.#appearance = config?.appearance ?? this.#appearance;
 	}
 
 	init(
@@ -3094,12 +3098,31 @@ export class RootEruption implements Behavior {
 	}
 
 	#burst(sprite: Phaser.GameObjects.Sprite, point: { x: number; y: number }) {
-		const effect = sprite.scene.add.graphics();
+		if (this.#appearance === "fire") {
+			this.#flame(sprite.scene, point);
+		} else {
+			this.#thorns(sprite.scene, point);
+		}
+		const hitbox = getPlayerDamageHitboxOrThrow();
+		const bounds = new Phaser.Geom.Rectangle(
+			hitbox.body.x,
+			hitbox.body.y,
+			hitbox.body.width,
+			hitbox.body.height
+		);
+		const area = new Phaser.Geom.Circle(point.x, point.y, this.#radius);
+		if (Phaser.Geom.Intersects.CircleToRectangle(area, bounds)) {
+			MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
+		}
+	}
+
+	#thorns(scene: Phaser.Scene, point: { x: number; y: number }) {
+		const effect = scene.add.graphics();
 		effect.setDepth(config.effectDepth);
 		this.#effects.push(effect);
-		this.#dirt(sprite.scene, point, 5);
+		this.#dirt(scene, point, 5);
 		this.#tweens.push(
-			sprite.scene.tweens.addCounter({
+			scene.tweens.addCounter({
 				from: 0,
 				to: 1,
 				duration: 250,
@@ -3124,17 +3147,18 @@ export class RootEruption implements Behavior {
 				onComplete: () => effect.destroy(),
 			})
 		);
-		const hitbox = getPlayerDamageHitboxOrThrow();
-		const bounds = new Phaser.Geom.Rectangle(
-			hitbox.body.x,
-			hitbox.body.y,
-			hitbox.body.width,
-			hitbox.body.height
-		);
-		const area = new Phaser.Geom.Circle(point.x, point.y, this.#radius);
-		if (Phaser.Geom.Intersects.CircleToRectangle(area, bounds)) {
-			MainEvents.emit(Events.EnemyHitPlayer, { source: sprite, damage: 1 });
-		}
+	}
+
+	#flame(scene: Phaser.Scene, point: { x: number; y: number }) {
+		this.#dirt(scene, point, 4);
+		const effect = scene.add.sprite(point.x, point.y - 4, "fire-power", 0);
+		effect.setDepth(config.effectDepth);
+		effect.setScale((this.#radius * 2.4) / effect.width);
+		this.#effects.push(effect);
+		effect.anims.play("fire-power-right", true);
+		effect.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+			effect.destroy();
+		});
 	}
 
 	#isInsideRoomWalls(
@@ -3162,7 +3186,7 @@ export class RootEruption implements Behavior {
 			speed: { min: 10, max: 40 },
 			angle: { min: 200, max: 340 },
 			scale: { start: 0.35, end: 0 },
-			tint: 0x8a6a3a,
+			tint: this.#appearance === "fire" ? 0xff6a00 : 0x8a6a3a,
 			emitting: false,
 		});
 		emitter.setDepth(config.effectDepth);
