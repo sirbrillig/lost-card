@@ -4980,28 +4980,29 @@ export class DiveBomb implements Behavior {
 			});
 		}
 
-		// A ring of dust shows how far the impact reached.
+		// A ring of dust shows how far the impact reached. It isn't removed in
+		// cleanUp because the attack can finish before the ring does (eg: if
+		// hitting the player pauses tweens) so it removes itself.
 		const ring = scene.add.graphics();
 		ring.setDepth(config.playerDepth - 1);
-		this.#tweens.push(
-			scene.tweens.addCounter({
-				from: 0,
-				to: 1,
-				duration: 300,
-				onUpdate: (tween) => {
-					const progress = tween.getValue() ?? 0;
-					ring.clear();
-					ring.lineStyle(3, 0xffffff, 0.8 * (1 - progress));
-					ring.strokeEllipse(
-						landing.x,
-						landing.y,
-						this.#radius * 2 * (0.5 + progress),
-						this.#radius * (0.5 + progress)
-					);
-				},
-				onComplete: () => ring.destroy(),
-			})
-		);
+		scene.tweens.addCounter({
+			from: 0,
+			to: 1,
+			duration: 300,
+			onUpdate: (tween) => {
+				const progress = tween.getValue() ?? 0;
+				ring.clear();
+				ring.lineStyle(3, 0xffffff, 0.8 * (1 - progress));
+				ring.strokeEllipse(
+					landing.x,
+					landing.y,
+					this.#radius * 2 * (0.5 + progress),
+					this.#radius * (0.5 + progress)
+				);
+			},
+			onComplete: () => ring.destroy(),
+			onStop: () => ring.destroy(),
+		});
 
 		this.#timers.push(
 			scene.time.delayedCall(this.#postAttackTime, () => goToNextState())
