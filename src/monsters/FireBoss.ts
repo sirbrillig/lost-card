@@ -291,17 +291,17 @@ export class FireBoss extends BaseMonster {
 	 * home.
 	 */
 	#createLeapAttack(): Creator {
-		return this.#createLeaps(1);
+		return this.#createLeaps(1, 2200);
 	}
 
 	/**
 	 * Leap twice, landing on the player each time, before resting.
 	 */
 	#createDoubleLeapAttack(): Creator {
-		return this.#createLeaps(2);
+		return this.#createLeaps(2, 2800);
 	}
 
-	#createLeaps(count: number): Creator {
+	#createLeaps(count: number, restTime: number): Creator {
 		const leap = (crouchTime: number) =>
 			seq(
 				act(Telegraph, { duration: crouchTime, squash: 0.3, dust: true }),
@@ -317,7 +317,7 @@ export class FireBoss extends BaseMonster {
 			leap(600),
 			// Later leaps follow quickly; the crouch still warns that it's coming.
 			...Array.from({ length: count - 1 }, () => leap(400)),
-			act(Tired, { duration: 2200, pushable: false, statusIcon: 0 }),
+			act(Tired, { duration: restTime, pushable: false, statusIcon: 0 }),
 			act(Leap, { targetPosition: this.#homePosition, shakeOnLand: true }),
 			run(() => {
 				this.data.set(DataKeys.EnemyTouchDamage, 1);
