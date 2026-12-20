@@ -1740,6 +1740,121 @@ export class BackAway implements Behavior {
 }
 
 /**
+ * Walk the center of the sprite through a list of points, eg: a path around
+ * obstacles. Gives up and succeeds if it takes too long, eg: if it gets stuck.
+ */
+export class WalkPath implements Behavior {
+	name: string;
+	#speed: number = 60;
+	#getPath: () => Array<{ x: number; y: number }>;
+	#path: Array<{ x: number; y: number }> = [];
+	#timer: Phaser.Time.TimerEvent | undefined;
+	#walkSound: Phaser.Sound.BaseSound | undefined;
+	#sprite: Phaser.GameObjects.Sprite | undefined;
+	#goToNextState: BehaviorCompleteCallback | undefined;
+
+	constructor(
+		name: string,
+		config: {
+			path: () => Array<{ x: number; y: number }>;
+			speed?: number;
+		}
+	) {
+		this.name = name;
+		this.#getPath = config.path;
+		this.#speed = config.speed ?? this.#speed;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback
+	): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		this.#sprite = sprite;
+		this.#goToNextState = goToNextState;
+		this.#path = [...this.#getPath()];
+
+		let distance = 0;
+		let previous: { x: number; y: number } = sprite.body.center;
+		this.#path.forEach((point) => {
+			distance += Phaser.Math.Distance.BetweenPoints(previous, point);
+			previous = point;
+		});
+		this.#timer = sprite.scene.time.addEvent({
+			delay: (distance / this.#speed) * 1000 + 1000,
+			callback: () => {
+				this.#timer = undefined;
+				this.#finish();
+			},
+		});
+
+		this.#walkSound = sprite.scene.sound.add("enemy-walk", {
+			loop: true,
+			rate: 1.5,
+			volume: 0.5,
+		});
+		this.#walkSound.play();
+	}
+
+	update(sprite: Phaser.GameObjects.Sprite): void {
+		if (!this.#goToNextState || !isDynamicSprite(sprite)) {
+			return;
+		}
+		// Close enough to a point to move on to the next one.
+		const arriveDistance = 2;
+		while (
+			this.#path[0] &&
+			Phaser.Math.Distance.BetweenPoints(sprite.body.center, this.#path[0]) <=
+				arriveDistance
+		) {
+			this.#path.shift();
+		}
+		const next = this.#path[0];
+		if (!next) {
+			this.#finish();
+			return;
+		}
+		const velocity = new Phaser.Math.Vector2(
+			next.x - sprite.body.center.x,
+			next.y - sprite.body.center.y
+		)
+			.normalize()
+			.scale(this.#speed);
+		sprite.body.setVelocity(velocity.x, velocity.y);
+		const direction =
+			Math.abs(velocity.x) >= Math.abs(velocity.y)
+				? velocity.x > 0
+					? SpriteRight
+					: SpriteLeft
+				: velocity.y > 0
+					? SpriteDown
+					: SpriteUp;
+		sprite.anims.play(getWalkAnimationKeyForDirection(direction), true);
+	}
+
+	#finish(): void {
+		const goToNextState = this.#goToNextState;
+		this.#goToNextState = undefined;
+		this.cleanUp();
+		goToNextState?.();
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+		this.#walkSound?.stop();
+		this.#walkSound?.destroy();
+		this.#walkSound = undefined;
+		if (this.#sprite?.body && isDynamicSprite(this.#sprite)) {
+			this.#sprite.body.stop();
+			this.#sprite.anims.stop();
+		}
+	}
+}
+
+/**
  * Shake the camera (and vibrate the gamepad) and succeed immediately.
  */
 export class ShakeCamera implements Behavior {
@@ -5005,6 +5120,7 @@ export class RangedFireBall implements Behavior {
 	#forceDirectionDegree: number | undefined = undefined;
 	#colorTint: number | undefined;
 	#count: number = 1;
+	#spread: number[] | undefined;
 	name: string;
 
 	constructor(
@@ -5016,6 +5132,11 @@ export class RangedFireBall implements Behavior {
 			forceDirectionDegree?: number;
 			colorTint?: number;
 			count?: number;
+			/**
+			 * Fire a fan of fireballs at once: one at each of these angles (in
+			 * degrees) away from the direction of the player.
+			 */
+			spread?: number[];
 		}
 	) {
 		this.name = name;
@@ -5025,6 +5146,7 @@ export class RangedFireBall implements Behavior {
 		this.#forceDirectionDegree = config?.forceDirectionDegree;
 		this.#colorTint = config?.colorTint;
 		this.#count = config?.count ?? this.#count;
+		this.#spread = config?.spread;
 	}
 
 	init(
@@ -5048,6 +5170,30 @@ export class RangedFireBall implements Behavior {
 	}
 
 	#shootFire(sprite: Phaser.GameObjects.Sprite): void {
+		if (!sprite.body || !isDynamicSprite(sprite)) {
+			throw new Error("Could not update monster");
+		}
+		if (!this.#spread) {
+			this.#launch(sprite, this.#forceDirectionDegree);
+			return;
+		}
+		const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
+		const aim = Phaser.Math.RadToDeg(
+			Phaser.Math.Angle.BetweenPoints(
+				sprite.body.center,
+				playerDamageHitbox.body.center
+			)
+		);
+		this.#spread.forEach((angle) => this.#launch(sprite, aim + angle));
+	}
+
+	/**
+	 * Launch one fireball, toward the player if there's no direction.
+	 */
+	#launch(
+		sprite: Phaser.GameObjects.Sprite,
+		directionDegree: number | undefined
+	): void {
 		if (!sprite.body || !isDynamicSprite(sprite)) {
 			throw new Error("Could not update monster");
 		}
@@ -5086,7 +5232,7 @@ export class RangedFireBall implements Behavior {
 			effect.setTint(this.#colorTint);
 		}
 
-		if (undefined === this.#forceDirectionDegree) {
+		if (undefined === directionDegree) {
 			const playerDamageHitbox = getPlayerDamageHitboxOrThrow();
 			sprite.scene.physics.moveToObject(
 				effect,
@@ -5094,9 +5240,9 @@ export class RangedFireBall implements Behavior {
 				this.#speed
 			);
 		}
-		if (undefined !== this.#forceDirectionDegree) {
+		if (undefined !== directionDegree) {
 			const velocity = sprite.scene.physics.velocityFromAngle(
-				this.#forceDirectionDegree,
+				directionDegree,
 				1
 			);
 			effect.body.setVelocity(
