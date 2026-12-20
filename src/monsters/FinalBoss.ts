@@ -22,6 +22,7 @@ import {
 	Tired,
 	PowerUp,
 	LaserSight,
+	LightningBolt,
 } from "../lib/behaviors";
 import {
 	type Creator,
@@ -45,6 +46,7 @@ import { BaseMonster } from "./BaseMonster";
 const orbSlots = 6;
 const orbRadius = 40;
 const orbSpinDegreesPerSecond = 90;
+const enragedOrbSpinDegreesPerSecond = 150;
 
 // The ring bursts if the player destroys it from within this distance.
 const orbBurstTriggerDistance = 96;
@@ -58,6 +60,10 @@ const driftStopDistance = 40;
 // Echo attacks teleport the boss to a platform on the open floor, preferably
 // at least this far from the player.
 const teleportMinDistance = 80;
+
+// When the boss retreats to a walled-off quadrant it prefers one at least
+// this far from the player.
+const retreatMinDistance = 120;
 
 // Platforms closer than this to the boss are the one it's on.
 const platformSize = 32;
@@ -75,9 +81,10 @@ const maxDashLength = 96;
 const fireColor = 0xff8a00;
 const iceColor = 0xa8e8ff;
 const seedColor = 0x7dff5a;
+const stormColor = 0xfff27a;
 
 export class FinalBoss extends BaseMonster {
-	hitPoints: number = 100;
+	hitPoints: number = 150;
 	enemyManager: EnemyManager;
 	primaryColor = 0xb80000;
 	isBoss = true;
@@ -110,6 +117,7 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	#orbAngle = 0;
+	#orbSpinDegreesPerSecond = orbSpinDegreesPerSecond;
 	#wasHitBySeed = false;
 	#spawnPosition: { x: number; y: number };
 	#openFloor: Phaser.Tilemaps.Tile[] | undefined;
@@ -198,17 +206,125 @@ export class FinalBoss extends BaseMonster {
 						act(Roar)
 					)
 				),
-				this.#createSummonOrbs(),
-				this.#createDrift(),
-				this.#createOrbVolley(),
-				random(
-					{},
-					this.#createDash(),
-					{ weight: 2, creator: this.#createTeleportAttack() },
-					this.#createFireFans()
+				sel(
+					seq(
+						check(() => this.getHealthRatio() <= 0.5),
+						once("enrage", this.#createEnrage()),
+						this.#createPhaseTwoCycle()
+					),
+					this.#createPhaseOneCycle()
 				)
 			)
 		);
+	}
+
+	#createPhaseOneCycle(): Creator {
+		return seq(
+			this.#createSummonOrbs(),
+			this.#createDrift(),
+			this.#createOrbVolley(),
+			random(
+				{},
+				this.#createDash(),
+				{ weight: 2, creator: this.#createTeleportAttack() },
+				this.#createFireFans()
+			)
+		);
+	}
+
+	/**
+	 * The orbs spin faster from now on, and the boss shows off its new attack
+	 * right away.
+	 */
+	#createEnrage(): Creator {
+		return seq(
+			act(Roar),
+			run(() => {
+				this.#orbSpinDegreesPerSecond = enragedOrbSpinDegreesPerSecond;
+			}),
+			wait(300),
+			this.#createRetreat()
+		);
+	}
+
+	/**
+	 * Every attack from phase 1, harder and in a random order (never the same
+	 * twice in a row) with shorter gaps, plus the retreat. Orbs are only
+	 * summoned when the ring is empty since the volley no longer happens
+	 * every time.
+	 */
+	#createPhaseTwoCycle(): Creator {
+		return seq(
+			sel(
+				check(() => this.#hasOrbs()),
+				this.#createSummonOrbs()
+			),
+			this.#createDrift(800),
+			random(
+				{ avoidRepeatKey: "final-phase-two-attack" },
+				{
+					weight: 2,
+					creator: this.#createOrbVolley({
+						speed: 240,
+						delay: 450,
+						restTime: 1500,
+					}),
+				},
+				{
+					weight: 2,
+					creator: this.#createDash({
+						count: 4,
+						firstCrouch: 700,
+						crouch: 550,
+					}),
+				},
+				this.#createFireFans([
+					[-40, -20, 0, 20, 40],
+					[-30, -10, 10, 30],
+					[-40, -20, 0, 20, 40],
+					[-30, -10, 10, 30],
+				]),
+				{ weight: 2, creator: this.#createTeleportAttack({ phaseTwo: true }) },
+				this.#createRetreat()
+			)
+		);
+	}
+
+	/**
+	 * The boss teleports into one of the walled-off quadrants and fires its
+	 * orbs from safety, then rests there for a long time. Reaching it means
+	 * using the power that opens that quadrant (and dodging the orbs on the
+	 * way). Afterward it teleports back to the center.
+	 */
+	#createRetreat(): Creator {
+		return seq(
+			act(Telegraph, {
+				duration: 600,
+				shake: 1,
+				flashColor: 0xffffff,
+				sound: "holy",
+			}),
+			act(TeleportToPlatform, 300, {
+				targetPosition: () => this.#getRetreatTarget(),
+			}),
+			sel(
+				check(() => this.#hasOrbs()),
+				this.#createSummonOrbs()
+			),
+			this.#createOrbVolley({ speed: 240, delay: 500, restTime: 3500 }),
+			act(TeleportToPlatform, 300, {
+				targetPosition: () => this.#getTeleportTarget(),
+			})
+		);
+	}
+
+	/**
+	 * True if there are orbs in the ring that haven't been fired.
+	 */
+	#hasOrbs(): boolean {
+		const orbs: Phaser.GameObjects.Sprite[] | undefined =
+			this.data.get("SummonCircle")?.effects;
+		return Array.isArray(orbs) && orbs.some((orb) => orb.active);
 	}
 
 	#createSummonOrbs(): Creator {
@@ -233,15 +349,22 @@ export class FinalBoss extends BaseMonster {
 	 * ones that are left from up close, the boss blasts everything near it
 	 * instead, so picking orbs off is risky.
 	 */
-	#createOrbVolley(): Creator {
+	#createOrbVolley({
+		speed = 210,
+		delay = 700,
+		restTime = 1800,
+	}: { speed?: number; delay?: number; restTime?: number } = {}): Creator {
 		const orb = sel(
 			seq(
 				check(() => this.#isOrbRingBroken() && this.#isPlayerNear()),
 				this.#createOrbBurst()
 			),
-			act(BlackOrbAttack, 210, 700)
+			act(BlackOrbAttack, speed, delay)
 		);
-		return seq(orb, orb, orb, orb, orb, orb, this.#rest(1800));
+		return seq(
+			...Array.from({ length: orbSlots }, () => orb),
+			this.#rest(restTime)
+		);
 	}
 
 	/**
@@ -301,7 +424,11 @@ export class FinalBoss extends BaseMonster {
 	 * crouching briefly before each so the player can sidestep. Afterward the
 	 * boss needs to rest.
 	 */
-	#createDash(): Creator {
+	#createDash({
+		count = 3,
+		firstCrouch = 800,
+		crouch = 650,
+	}: { count?: number; firstCrouch?: number; crouch?: number } = {}): Creator {
 		const dash = (crouch: number) =>
 			seq(
 				act(Telegraph, {
@@ -323,9 +450,8 @@ export class FinalBoss extends BaseMonster {
 				flashColor: 0xffffff,
 				sound: "holy",
 			}),
-			dash(800),
-			dash(650),
-			dash(650),
+			dash(firstCrouch),
+			...Array.from({ length: count - 1 }, () => dash(crouch)),
 			this.#rest()
 		);
 	}
@@ -355,14 +481,16 @@ export class FinalBoss extends BaseMonster {
 	 * Fans of fire like FireBoss's breath. The gaps alternate so the player has
 	 * to weave between them. Unlike the orbs, these aren't aimed.
 	 */
-	#createFireFans(): Creator {
+	#createFireFans(
+		fans: number[][] = [
+			[-40, -20, 0, 20, 40],
+			[-30, -10, 10, 30],
+			[-40, -20, 0, 20, 40],
+		]
+	): Creator {
 		return seq(
 			act(Telegraph, { duration: 700, squash: 0.15, flashColor: fireColor }),
-			...[
-				[-40, -20, 0, 20, 40],
-				[-30, -10, 10, 30],
-				[-40, -20, 0, 20, 40],
-			].map((spread) =>
+			...fans.map((spread) =>
 				act(RangedFireBall, {
 					speed: 100,
 					count: 1,
@@ -374,7 +502,14 @@ export class FinalBoss extends BaseMonster {
 		);
 	}
 
-	#createTeleportAttack(): Creator {
+	/**
+	 * Teleport to a platform in the center and use another boss's attack. In
+	 * phase 2 the ice beam becomes IceBoss's fan of three beams and the
+	 * lightning strikes more often, like CloudBoss's phase 2.
+	 */
+	#createTeleportAttack({
+		phaseTwo = false,
+	}: { phaseTwo?: boolean } = {}): Creator {
 		return seq(
 			act(TeleportToPlatform, 300, {
 				targetPosition: () => this.#getTeleportTarget(),
@@ -382,7 +517,10 @@ export class FinalBoss extends BaseMonster {
 			random(
 				{},
 				this.#createSeedVolley(),
-				this.#createIceBeam(),
+				this.#createIceBeam(phaseTwo ? [-25, 0, 25] : [0]),
+				phaseTwo
+					? this.#createLightningVolley(5, 650)
+					: this.#createLightningVolley(),
 				seq(
 					act(Telegraph, { duration: 700, shake: 1, dust: true }),
 					act(ThrowRocks, {
@@ -394,6 +532,30 @@ export class FinalBoss extends BaseMonster {
 					this.#rest()
 				)
 			)
+		);
+	}
+
+	/**
+	 * CloudBoss's lightning: strikes land where the player is standing, the
+	 * last one bigger.
+	 */
+	#createLightningVolley(count = 3, warnTime = 800): Creator {
+		const bolts = Array.from({ length: count - 1 }, () =>
+			act(LightningBolt, { radius: 18, warnTime, color: stormColor })
+		);
+		return seq(
+			act(Telegraph, {
+				duration: 600,
+				squash: -0.2,
+				charge: stormColor,
+			}),
+			...bolts,
+			act(LightningBolt, {
+				radius: 40,
+				warnTime: warnTime - 100,
+				color: stormColor,
+			}),
+			this.#rest()
 		);
 	}
 
@@ -431,22 +593,32 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	/**
-	 * IceBoss's beam: charge up, show where it will go, then fire there.
+	 * IceBoss's beam: charge up, show where each beam will go (at these angles
+	 * in degrees away from the player), then fire there.
 	 */
-	#createIceBeam(): Creator {
-		let target: { x: number; y: number } | undefined;
+	#createIceBeam(angleOffsets: number[]): Creator {
+		const targets: Array<{ x: number; y: number } | undefined> = [];
 		return seq(
 			act(PowerUp),
-			act(LaserSight, {
-				isHidden: false,
-				fromCenter: true,
-				color: iceColor,
-				postAttackTime: 700,
-				onTarget: (aimedAt) => {
-					target = aimedAt;
-				},
-			}),
-			act(IceBeam, 150, { targetPosition: () => target }),
+			parallel(
+				...angleOffsets.map((angleOffset, index) =>
+					act(LaserSight, {
+						isHidden: false,
+						fromCenter: true,
+						color: iceColor,
+						postAttackTime: 700,
+						angleOffset,
+						onTarget: (aimedAt) => {
+							targets[index] = aimedAt;
+						},
+					})
+				)
+			),
+			parallel(
+				...angleOffsets.map((_, index) =>
+					act(IceBeam, 150, { targetPosition: () => targets[index] })
+				)
+			),
 			this.#rest()
 		);
 	}
@@ -455,10 +627,10 @@ export class FinalBoss extends BaseMonster {
 	 * Drift slowly toward the player, staying on the open floor, so the
 	 * player decides when to close in instead of chasing the boss around.
 	 */
-	#createDrift(): Creator {
+	#createDrift(duration = 1500): Creator {
 		return act(DashTowardPlayer, {
 			speed: 45,
-			postAttackTime: 1500,
+			postAttackTime: duration,
 			finishOnArrival: true,
 			targetPosition: () => this.#getDriftTarget(),
 		});
@@ -536,7 +708,7 @@ export class FinalBoss extends BaseMonster {
 		}
 		const player = getPlayerOrThrow().body.center;
 		const here = this.body.center;
-		const others = this.#getOpenFloorPlatforms().filter(
+		const others = this.#getPlatforms(this.#getOpenFloor()).filter(
 			(platform) =>
 				Phaser.Math.Distance.BetweenPoints(platform, here) > platformSize
 		);
@@ -558,16 +730,67 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	/**
-	 * The center of each platform on the open floor. Platforms are blocks of
+	 * A platform in one of the walled-off quadrants, preferring ones far from
+	 * the player. The position is for the sprite (like `#getTeleportTarget()`).
+	 */
+	#getRetreatTarget(): { x: number; y: number } | undefined {
+		if (!this.body) {
+			return undefined;
+		}
+		const map = getMap();
+		const room = getActiveRoom();
+		if (!room) {
+			return undefined;
+		}
+		const openFloor = new Set(this.#getOpenFloor());
+		const walledOff = (
+			map.getTilesWithinWorldXY(
+				room.x ?? 0,
+				room.y ?? 0,
+				room.width ?? 0,
+				room.height ?? 0,
+				undefined,
+				undefined,
+				"Background"
+			) ?? []
+		).filter((tile) => !openFloor.has(tile));
+		const player = getPlayerOrThrow().body.center;
+		const platforms = this.#getPlatforms(walledOff).sort(
+			(a, b) =>
+				Phaser.Math.Distance.BetweenPoints(b, player) -
+				Phaser.Math.Distance.BetweenPoints(a, player)
+		);
+		const farEnough = platforms.filter(
+			(platform) =>
+				Phaser.Math.Distance.BetweenPoints(platform, player) >=
+				retreatMinDistance
+		);
+		const platform =
+			farEnough.length > 0
+				? Phaser.Utils.Array.GetRandom(farEnough)
+				: platforms[0];
+		if (!platform) {
+			return undefined;
+		}
+		return {
+			x: platform.x - (this.body.center.x - this.x),
+			y: platform.y - (this.body.center.y - this.y),
+		};
+	}
+
+	/**
+	 * The center of each platform among these tiles. Platforms are blocks of
 	 * tiles, so each is found by its top-left tile.
 	 */
-	#getOpenFloorPlatforms(): Array<{ x: number; y: number }> {
+	#getPlatforms(
+		tiles: Phaser.Tilemaps.Tile[]
+	): Array<{ x: number; y: number }> {
 		const isPlatform = (tile: Phaser.Tilemaps.Tile | null | undefined) =>
 			Boolean(
 				tile && isTileWithPropertiesObject(tile) && tile.properties.isPlatform
 			);
 		const map = getMap();
-		return this.#getOpenFloor()
+		return tiles
 			.filter(
 				(tile) =>
 					isPlatform(tile) &&
@@ -726,7 +949,7 @@ export class FinalBoss extends BaseMonster {
 		const delta = this.scene.game.loop.delta;
 		this.#orbAngle = Phaser.Math.Angle.Wrap(
 			this.#orbAngle +
-				Phaser.Math.DegToRad(orbSpinDegreesPerSecond) * (delta / 1000)
+				Phaser.Math.DegToRad(this.#orbSpinDegreesPerSecond) * (delta / 1000)
 		);
 		const center = this.body.center;
 		circleData.effects.forEach(
