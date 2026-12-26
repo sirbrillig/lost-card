@@ -29,13 +29,16 @@ import {
 	act,
 	check,
 	loop,
+	loopWhile,
 	once,
 	parallel,
 	random,
+	repeat,
 	run,
 	sel,
 	seq,
 	tree,
+	until,
 	wait,
 } from "../lib/behaviorTree";
 import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
@@ -53,6 +56,19 @@ const orbBurstTriggerDistance = 96;
 
 // How long the boss rests after most attacks.
 const restTime = 2000;
+
+// Phase 2 (the siege) starts at this much health and ends once the boss has
+// been driven out of every walled-off quadrant.
+const phaseTwoHealthRatio = 0.625;
+
+// During the siege the boss stays in a quadrant until it takes this much
+// damage there.
+const siegeDamage = 15;
+
+// How long the boss rests each time the player reaches its quadrant, and how
+// long it waits between barrages so the player can get there.
+const siegeRestTime = 3000;
+const siegePauseTime = 1500;
 
 // While drifting, the boss stops about this far from the player.
 const driftStopDistance = 40;
@@ -83,8 +99,19 @@ const iceColor = 0xa8e8ff;
 const seedColor = 0x7dff5a;
 const stormColor = 0xfff27a;
 
+/**
+ * A walled-off part of the room: its floor tiles (as "x,y" keys) and the
+ * platform the boss teleports to.
+ */
+interface Quadrant {
+	tiles: Set<string>;
+	platform: { x: number; y: number };
+}
+
+const tileKey = (x: number, y: number) => `${x},${y}`;
+
 export class FinalBoss extends BaseMonster {
-	hitPoints: number = 150;
+	hitPoints: number = 200;
 	enemyManager: EnemyManager;
 	primaryColor = 0xb80000;
 	isBoss = true;
@@ -124,6 +151,10 @@ export class FinalBoss extends BaseMonster {
 	#isResting = false;
 	#recentHits: number[] = [];
 	#counter: Shockwave | undefined;
+	#quadrants: Quadrant[] | undefined;
+	#siegedQuadrants = new Set<Quadrant>();
+	#siegeQuadrant: Quadrant | undefined;
+	#siegeStartHitPoints = 0;
 
 	getInitialState() {
 		return "main";
@@ -208,9 +239,14 @@ export class FinalBoss extends BaseMonster {
 				),
 				sel(
 					seq(
-						check(() => this.getHealthRatio() <= 0.5),
+						check(() => this.#isSiegeOver()),
 						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
+						this.#createPhaseThreeCycle()
+					),
+					seq(
+						check(() => this.getHealthRatio() <= phaseTwoHealthRatio),
+						once("siege", act(Roar)),
+						this.#createSiege()
 					),
 					this.#createPhaseOneCycle()
 				)
@@ -233,17 +269,210 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	/**
-	 * The orbs spin faster from now on, and the boss shows off its new attack
-	 * right away.
+	 * After the siege the boss comes back to the open floor and the orbs spin
+	 * faster from now on.
 	 */
 	#createEnrage(): Creator {
 		return seq(
+			act(TeleportToPlatform, 300, {
+				targetPosition: () => this.#getTeleportTarget(),
+			}),
 			act(Roar),
 			run(() => {
 				this.#orbSpinDegreesPerSecond = enragedOrbSpinDegreesPerSecond;
 			}),
-			wait(300),
-			this.#createRetreat()
+			wait(300)
+		);
+	}
+
+	/**
+	 * Phase 2: the boss holes up in one walled-off quadrant after another and
+	 * attacks from range until the player gets in and deals enough damage.
+	 * Each quadrant needs a different power to reach.
+	 */
+	#isSiegeOver(): boolean {
+		return (
+			this.getHealthRatio() <= phaseTwoHealthRatio &&
+			this.#siegedQuadrants.size >= this.#getQuadrants().length
+		);
+	}
+
+	/**
+	 * One visit to a quadrant. While the player is outside, the boss fires a
+	 * barrage (a different one each visit) with pauses so the player can make
+	 * their way in. Once they're in, it rests so they can attack, and blasts
+	 * them away if they haven't done enough damage by the end. Hits during the
+	 * siege never trigger the counter blast.
+	 */
+	#createSiege(): Creator {
+		const barrages = [
+			this.#createSiegeOrbs(),
+			this.#createSiegeRocks(),
+			this.#createSiegeLightning(),
+			this.#createSiegeIceBeams(),
+		];
+		return seq(
+			run(() => {
+				this.#siegeQuadrant = this.#getNextSiegeQuadrant();
+			}),
+			act(Telegraph, {
+				duration: 600,
+				shake: 1,
+				flashColor: 0xffffff,
+				sound: "holy",
+			}),
+			act(TeleportToPlatform, 300, {
+				targetPosition: () =>
+					this.#siegeQuadrant
+						? this.#toSpritePosition(this.#siegeQuadrant.platform)
+						: undefined,
+			}),
+			run(() => {
+				this.#siegeStartHitPoints = this.hitPoints;
+			}),
+			sel(
+				loopWhile(
+					() => !this.#isSiegeVisitOver(),
+					sel(
+						seq(
+							check(() => this.#isPlayerInSiegeQuadrant()),
+							this.#createSiegeRest()
+						),
+						...barrages.map((barrage, index) =>
+							seq(
+								check(
+									() => this.#siegedQuadrants.size % barrages.length === index
+								),
+								barrage
+							)
+						)
+					)
+				),
+				// The visit can end in the middle of a barrage (eg: if the player
+				// does damage from outside), which stops the loop with a failure.
+				run(() => {})
+			),
+			this.#createBlast(),
+			run(() => {
+				if (this.#siegeQuadrant) {
+					this.#siegedQuadrants.add(this.#siegeQuadrant);
+				}
+				this.#siegeQuadrant = undefined;
+			})
+		);
+	}
+
+	#isSiegeVisitOver(): boolean {
+		return this.#siegeStartHitPoints - this.hitPoints >= siegeDamage;
+	}
+
+	/**
+	 * Flinch when the player arrives, then rest. The rest ends as soon as the
+	 * boss has taken enough damage; otherwise it blasts the player at the end.
+	 */
+	#createSiegeRest(): Creator {
+		return seq(
+			act(Telegraph, { duration: 300, flashColor: 0xffffff }),
+			until(
+				() => this.#isSiegeVisitOver(),
+				act(Tired, {
+					duration: siegeRestTime,
+					pushable: false,
+					statusIcon: 0,
+				})
+			),
+			sel(
+				check(() => this.#isSiegeVisitOver()),
+				this.#createBlast()
+			)
+		);
+	}
+
+	/**
+	 * Run the step only while the player is outside the boss's quadrant, so a
+	 * barrage stops between shots once they get in.
+	 */
+	#whilePlayerOutside(creator: Creator): Creator {
+		return seq(
+			check(() => !this.#isPlayerInSiegeQuadrant()),
+			creator
+		);
+	}
+
+	#createSiegePause(): Creator {
+		const step = 100;
+		return repeat(siegePauseTime / step, this.#whilePlayerOutside(wait(step)));
+	}
+
+	/**
+	 * The orbs fly through walls, so they reach the player anywhere.
+	 */
+	#createSiegeOrbs(): Creator {
+		return seq(
+			this.#whilePlayerOutside(
+				sel(
+					check(() => this.#hasOrbs()),
+					this.#createSummonOrbs()
+				)
+			),
+			...Array.from({ length: orbSlots }, () =>
+				this.#whilePlayerOutside(act(BlackOrbAttack, 180, 800))
+			),
+			this.#createSiegePause()
+		);
+	}
+
+	/**
+	 * Rocks fall where the player is standing.
+	 */
+	#createSiegeRocks(): Creator {
+		return seq(
+			this.#whilePlayerOutside(
+				act(Telegraph, { duration: 700, shake: 1, dust: true })
+			),
+			this.#whilePlayerOutside(
+				act(ThrowRocks, {
+					speed: 500,
+					rockCount: 3,
+					delayBeforeEnd: 600,
+					delayBetweenRocks: 700,
+				})
+			),
+			this.#createSiegePause()
+		);
+	}
+
+	/**
+	 * Lightning strikes where the player is standing, the last one bigger.
+	 */
+	#createSiegeLightning(): Creator {
+		return seq(
+			this.#whilePlayerOutside(
+				act(Telegraph, {
+					duration: 600,
+					squash: -0.2,
+					charge: stormColor,
+				})
+			),
+			...Array.from({ length: 2 }, () =>
+				this.#whilePlayerOutside(
+					act(LightningBolt, { radius: 18, warnTime: 900, color: stormColor })
+				)
+			),
+			this.#whilePlayerOutside(
+				act(LightningBolt, { radius: 40, warnTime: 800, color: stormColor })
+			),
+			this.#createSiegePause()
+		);
+	}
+
+	/**
+	 * IceBoss's fan of three beams, which pass through walls.
+	 */
+	#createSiegeIceBeams(): Creator {
+		return seq(
+			this.#whilePlayerOutside(this.#createIceBeamShot([-25, 0, 25])),
+			this.#createSiegePause()
 		);
 	}
 
@@ -253,7 +482,7 @@ export class FinalBoss extends BaseMonster {
 	 * summoned when the ring is empty since the volley no longer happens
 	 * every time.
 	 */
-	#createPhaseTwoCycle(): Creator {
+	#createPhaseThreeCycle(): Creator {
 		return seq(
 			sel(
 				check(() => this.#hasOrbs()),
@@ -294,7 +523,7 @@ export class FinalBoss extends BaseMonster {
 	 * The boss teleports into one of the walled-off quadrants and fires its
 	 * orbs from safety, then rests there for a long time. Reaching it means
 	 * using the power that opens that quadrant (and dodging the orbs on the
-	 * way). Afterward it teleports back to the center.
+	 * way), like during the siege. Afterward it teleports back to the center.
 	 */
 	#createRetreat(): Creator {
 		return seq(
@@ -395,12 +624,21 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	#createOrbBurst(): Creator {
-		const warnTime = 1000;
 		return seq(
 			run(() => {
 				// There's nothing left to fire, so the rest of the volley is skipped.
 				this.data.set("SummonCircle", { effects: [] });
 			}),
+			this.#createBlast()
+		);
+	}
+
+	/**
+	 * Blast everything near the boss after a warning.
+	 */
+	#createBlast(): Creator {
+		const warnTime = 1000;
+		return seq(
 			parallel(
 				act(Telegraph, {
 					duration: warnTime,
@@ -597,6 +835,10 @@ export class FinalBoss extends BaseMonster {
 	 * in degrees away from the player), then fire there.
 	 */
 	#createIceBeam(angleOffsets: number[]): Creator {
+		return seq(this.#createIceBeamShot(angleOffsets), this.#rest());
+	}
+
+	#createIceBeamShot(angleOffsets: number[]): Creator {
 		const targets: Array<{ x: number; y: number } | undefined> = [];
 		return seq(
 			act(PowerUp),
@@ -618,8 +860,7 @@ export class FinalBoss extends BaseMonster {
 				...angleOffsets.map((_, index) =>
 					act(IceBeam, 150, { targetPosition: () => targets[index] })
 				)
-			),
-			this.#rest()
+			)
 		);
 	}
 
@@ -654,7 +895,7 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	updateAfterHit() {
-		if (this.#isResting || this.hitPoints <= 0) {
+		if (this.#isResting || this.#siegeQuadrant || this.hitPoints <= 0) {
 			return;
 		}
 		const now = this.scene.time.now;
@@ -720,27 +961,86 @@ export class FinalBoss extends BaseMonster {
 		const platform = Phaser.Utils.Array.GetRandom(
 			awayFromPlayer.length > 0 ? awayFromPlayer : others
 		);
-		if (!platform) {
-			return undefined;
+		return platform ? this.#toSpritePosition(platform) : undefined;
+	}
+
+	/**
+	 * Where to put the sprite so its body is centered on this point.
+	 */
+	#toSpritePosition(point: { x: number; y: number }): { x: number; y: number } {
+		if (!this.body) {
+			return point;
 		}
 		return {
-			x: platform.x - (this.body.center.x - this.x),
-			y: platform.y - (this.body.center.y - this.y),
+			x: point.x - (this.body.center.x - this.x),
+			y: point.y - (this.body.center.y - this.y),
 		};
 	}
 
 	/**
 	 * A platform in one of the walled-off quadrants, preferring ones far from
-	 * the player. The position is for the sprite (like `#getTeleportTarget()`).
+	 * the player.
 	 */
 	#getRetreatTarget(): { x: number; y: number } | undefined {
-		if (!this.body) {
-			return undefined;
+		const quadrant = this.#pickFarFromPlayer(this.#getQuadrants());
+		return quadrant ? this.#toSpritePosition(quadrant.platform) : undefined;
+	}
+
+	/**
+	 * A quadrant the boss hasn't been driven out of yet, preferring ones far
+	 * from the player.
+	 */
+	#getNextSiegeQuadrant(): Quadrant | undefined {
+		return this.#pickFarFromPlayer(
+			this.#getQuadrants().filter(
+				(quadrant) => !this.#siegedQuadrants.has(quadrant)
+			)
+		);
+	}
+
+	/**
+	 * A random quadrant at least `retreatMinDistance` from the player, or the
+	 * farthest one if none are.
+	 */
+	#pickFarFromPlayer(quadrants: Quadrant[]): Quadrant | undefined {
+		const player = getPlayerOrThrow().body.center;
+		const distance = (quadrant: Quadrant) =>
+			Phaser.Math.Distance.BetweenPoints(quadrant.platform, player);
+		const farEnough = quadrants.filter(
+			(quadrant) => distance(quadrant) >= retreatMinDistance
+		);
+		if (farEnough.length > 0) {
+			return Phaser.Utils.Array.GetRandom(farEnough);
+		}
+		return [...quadrants].sort((a, b) => distance(b) - distance(a))[0];
+	}
+
+	#isPlayerInSiegeQuadrant(): boolean {
+		if (!this.#siegeQuadrant) {
+			return false;
+		}
+		const map = getMap();
+		const player = getPlayerOrThrow().body.center;
+		return this.#siegeQuadrant.tiles.has(
+			tileKey(
+				map.worldToTileX(player.x) ?? -1,
+				map.worldToTileY(player.y) ?? -1
+			)
+		);
+	}
+
+	/**
+	 * The parts of the room that are walled off from the open floor (by lava,
+	 * spirit walls, holes, or crates), each found from a platform inside it.
+	 */
+	#getQuadrants(): Quadrant[] {
+		if (this.#quadrants) {
+			return this.#quadrants;
 		}
 		const map = getMap();
 		const room = getActiveRoom();
 		if (!room) {
-			return undefined;
+			return [];
 		}
 		const openFloor = new Set(this.#getOpenFloor());
 		const walledOff = (
@@ -754,28 +1054,33 @@ export class FinalBoss extends BaseMonster {
 				"Background"
 			) ?? []
 		).filter((tile) => !openFloor.has(tile));
-		const player = getPlayerOrThrow().body.center;
-		const platforms = this.#getPlatforms(walledOff).sort(
-			(a, b) =>
-				Phaser.Math.Distance.BetweenPoints(b, player) -
-				Phaser.Math.Distance.BetweenPoints(a, player)
-		);
-		const farEnough = platforms.filter(
-			(platform) =>
-				Phaser.Math.Distance.BetweenPoints(platform, player) >=
-				retreatMinDistance
-		);
-		const platform =
-			farEnough.length > 0
-				? Phaser.Utils.Array.GetRandom(farEnough)
-				: platforms[0];
-		if (!platform) {
-			return undefined;
-		}
-		return {
-			x: platform.x - (this.body.center.x - this.x),
-			y: platform.y - (this.body.center.y - this.y),
-		};
+		const quadrants: Quadrant[] = [];
+		this.#getPlatforms(walledOff).forEach((platform) => {
+			const start = map.getTileAtWorldXY(
+				platform.x,
+				platform.y,
+				false,
+				undefined,
+				"Background"
+			);
+			if (
+				!start ||
+				quadrants.some((quadrant) =>
+					quadrant.tiles.has(tileKey(start.x, start.y))
+				)
+			) {
+				return;
+			}
+			const tiles = this.#getFloorReachableFrom(start);
+			if (tiles.length > 0) {
+				quadrants.push({
+					tiles: new Set(tiles.map((tile) => tileKey(tile.x, tile.y))),
+					platform,
+				});
+			}
+		});
+		this.#quadrants = quadrants;
+		return quadrants;
 	}
 
 	/**
@@ -845,16 +1150,28 @@ export class FinalBoss extends BaseMonster {
 		if (this.#openFloor) {
 			return this.#openFloor;
 		}
-		const map = getMap();
-		const room = getActiveRoom();
-		const start = map.getTileAtWorldXY(
+		const start = getMap().getTileAtWorldXY(
 			this.#spawnPosition.x,
 			this.#spawnPosition.y,
 			false,
 			undefined,
 			"Background"
 		);
-		if (!room || !start) {
+		if (!start) {
+			return [];
+		}
+		this.#openFloor = this.#getFloorReachableFrom(start);
+		return this.#openFloor;
+	}
+
+	/**
+	 * The floor in this room that can be walked to from this tile without
+	 * using any powers.
+	 */
+	#getFloorReachableFrom(start: Phaser.Tilemaps.Tile): Phaser.Tilemaps.Tile[] {
+		const map = getMap();
+		const room = getActiveRoom();
+		if (!room) {
 			return [];
 		}
 		const left = map.worldToTileX(room.x ?? 0) ?? 0;
@@ -914,7 +1231,6 @@ export class FinalBoss extends BaseMonster {
 				}
 			});
 		}
-		this.#openFloor = tiles;
 		return tiles;
 	}
 

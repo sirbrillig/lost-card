@@ -7889,6 +7889,82 @@ export class Inverter implements Behavior {
 	}
 }
 
+/**
+ * Run the child, but stop it early (and succeed) as soon as the condition
+ * is true. The child is cleaned up when it's stopped, so it should only be
+ * something whose cleanUp undoes everything it started, like Tired.
+ */
+export class Interrupt implements Behavior {
+	name: string;
+	#condition: () => boolean;
+	#creator: () => Behavior;
+	#behavior: Behavior | undefined;
+	#goToNextState: BehaviorCompleteCallback;
+	#sprite: Phaser.GameObjects.Sprite;
+	#enemyManager: EnemyManager;
+
+	constructor(
+		name: string,
+		config: { condition: () => boolean; creator: () => Behavior }
+	) {
+		this.name = name;
+		this.#condition = config.condition;
+		this.#creator = config.creator;
+	}
+
+	init(
+		sprite: Phaser.GameObjects.Sprite,
+		goToNextState: BehaviorCompleteCallback,
+		enemyManager: EnemyManager
+	): void {
+		this.#sprite = sprite;
+		this.#enemyManager = enemyManager;
+		this.#goToNextState = goToNextState;
+		if (this.#condition()) {
+			goToNextState(true);
+			return;
+		}
+		const behavior = this.#creator();
+		this.#behavior = behavior;
+		behavior.init(
+			sprite,
+			(success) => this.#finish(behavior, success),
+			enemyManager
+		);
+	}
+
+	#finish(behavior: Behavior, success: boolean = true): void {
+		// The child may still call back after it was interrupted.
+		if (this.#behavior !== behavior) {
+			return;
+		}
+		behavior.cleanUp?.(this.#sprite, this.#enemyManager);
+		this.#behavior = undefined;
+		this.#goToNextState(success);
+	}
+
+	update(): void {
+		const behavior = this.#behavior;
+		if (!behavior) {
+			return;
+		}
+		if (this.#condition()) {
+			this.#finish(behavior, true);
+			return;
+		}
+		behavior.update?.(
+			this.#sprite,
+			(success) => this.#finish(behavior, success),
+			this.#enemyManager
+		);
+	}
+
+	cleanUp(): void {
+		this.#behavior?.cleanUp?.(this.#sprite, this.#enemyManager);
+		this.#behavior = undefined;
+	}
+}
+
 export class Rotate implements Behavior {
 	name: string;
 	#angle: number;

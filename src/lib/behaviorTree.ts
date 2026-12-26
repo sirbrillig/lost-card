@@ -3,6 +3,7 @@ import {
 	Check,
 	Do,
 	InDarkness,
+	Interrupt,
 	Inverter,
 	Once,
 	Parallel,
@@ -135,6 +136,28 @@ export function once(key: string, creator: Creator): Creator {
  */
 export function repeat(count: number, creator: Creator): Creator {
 	return () => new Repeat(nodeName, { count, createBehavior: creator });
+}
+
+/**
+ * Run the child, stopping it early (and succeeding) once the condition is
+ * true. Only for children that clean up after themselves, like Tired.
+ */
+export function until(condition: () => boolean, creator: Creator): Creator {
+	return () => new Interrupt(nodeName, { condition, creator });
+}
+
+/**
+ * Run the children in order, over and over, as long as the condition is
+ * true. It's checked before each pass and again if a child fails.
+ */
+export function loopWhile(
+	condition: () => boolean,
+	...creators: Creator[]
+): Creator {
+	return seq(
+		check(condition),
+		() => new Sequence(nodeName, { creators, loopIf: condition })
+	);
 }
 
 /**
