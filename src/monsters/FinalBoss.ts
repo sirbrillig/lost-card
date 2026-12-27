@@ -59,7 +59,7 @@ const restTime = 2000;
 
 // Phase 2 (the siege) starts at this much health and ends once the boss has
 // been driven out of every walled-off quadrant.
-const phaseTwoHealthRatio = 0.625;
+const phaseTwoHealthRatio = 0.7;
 
 // During the siege the boss stays in a quadrant until it takes this much
 // damage there.
@@ -70,6 +70,10 @@ const siegeDamage = 15;
 const siegeRestTime = 3000;
 const siegePauseTime = 1500;
 
+// In phase 3 the boss sometimes goes back to a quadrant for one barrage, and
+// rests this long if the player gets in before it leaves.
+const retreatRestTime = 2000;
+
 // While drifting, the boss stops about this far from the player.
 const driftStopDistance = 40;
 
@@ -77,8 +81,8 @@ const driftStopDistance = 40;
 // at least this far from the player.
 const teleportMinDistance = 80;
 
-// When the boss retreats to a walled-off quadrant it prefers one at least
-// this far from the player.
+// When the boss goes to a walled-off quadrant it prefers one at least this
+// far from the player.
 const retreatMinDistance = 120;
 
 // Platforms closer than this to the boss are the one it's on.
@@ -111,7 +115,7 @@ interface Quadrant {
 const tileKey = (x: number, y: number) => `${x},${y}`;
 
 export class FinalBoss extends BaseMonster {
-	hitPoints: number = 200;
+	hitPoints: number = 250;
 	enemyManager: EnemyManager;
 	primaryColor = 0xb80000;
 	isBoss = true;
@@ -477,8 +481,9 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	/**
-	 * Every attack from phase 1, harder and in a random order (never the same
-	 * twice in a row) with shorter gaps, plus the retreat. Orbs are only
+	 * Phase 3: every attack from phase 1, harder and in a random order (never
+	 * the same twice in a row) with shorter gaps, plus a quick retreat to a
+	 * quadrant like in the siege. Orbs are only
 	 * summoned when the ring is empty since the volley no longer happens
 	 * every time.
 	 */
@@ -490,7 +495,7 @@ export class FinalBoss extends BaseMonster {
 			),
 			this.#createDrift(800),
 			random(
-				{ avoidRepeatKey: "final-phase-two-attack" },
+				{ avoidRepeatKey: "final-phase-three-attack" },
 				{
 					weight: 2,
 					creator: this.#createOrbVolley({
@@ -513,17 +518,20 @@ export class FinalBoss extends BaseMonster {
 					[-40, -20, 0, 20, 40],
 					[-30, -10, 10, 30],
 				]),
-				{ weight: 2, creator: this.#createTeleportAttack({ phaseTwo: true }) },
+				{
+					weight: 2,
+					creator: this.#createTeleportAttack({ phaseThree: true }),
+				},
 				this.#createRetreat()
 			)
 		);
 	}
 
 	/**
-	 * The boss teleports into one of the walled-off quadrants and fires its
-	 * orbs from safety, then rests there for a long time. Reaching it means
-	 * using the power that opens that quadrant (and dodging the orbs on the
-	 * way), like during the siege. Afterward it teleports back to the center.
+	 * A short version of a siege visit: the boss teleports into a quadrant
+	 * and fires one of the siege barrages. If the player gets in, it rests
+	 * briefly. Either way it then teleports back to the open floor, so the
+	 * player is never stuck chasing it.
 	 */
 	#createRetreat(): Creator {
 		return seq(
@@ -533,14 +541,42 @@ export class FinalBoss extends BaseMonster {
 				flashColor: 0xffffff,
 				sound: "holy",
 			}),
-			act(TeleportToPlatform, 300, {
-				targetPosition: () => this.#getRetreatTarget(),
+			run(() => {
+				this.#siegeQuadrant = this.#pickFarFromPlayer(this.#getQuadrants());
 			}),
-			sel(
-				check(() => this.#hasOrbs()),
-				this.#createSummonOrbs()
+			act(TeleportToPlatform, 300, {
+				targetPosition: () =>
+					this.#siegeQuadrant
+						? this.#toSpritePosition(this.#siegeQuadrant.platform)
+						: undefined,
+			}),
+			random(
+				{ avoidRepeatKey: "final-retreat-barrage" },
+				// Each barrage stops early when the player gets in, which counts as
+				// done so another one isn't tried.
+				...[
+					this.#createSiegeOrbs(),
+					this.#createSiegeRocks(),
+					this.#createSiegeLightning(),
+					this.#createSiegeIceBeams(),
+				].map((barrage) =>
+					sel(
+						barrage,
+						run(() => {})
+					)
+				)
 			),
-			this.#createOrbVolley({ speed: 240, delay: 500, restTime: 3500 }),
+			sel(
+				seq(
+					check(() => this.#isPlayerInSiegeQuadrant()),
+					act(Telegraph, { duration: 300, flashColor: 0xffffff }),
+					this.#rest(retreatRestTime)
+				),
+				run(() => {})
+			),
+			run(() => {
+				this.#siegeQuadrant = undefined;
+			}),
 			act(TeleportToPlatform, 300, {
 				targetPosition: () => this.#getTeleportTarget(),
 			})
@@ -742,12 +778,12 @@ export class FinalBoss extends BaseMonster {
 
 	/**
 	 * Teleport to a platform in the center and use another boss's attack. In
-	 * phase 2 the ice beam becomes IceBoss's fan of three beams and the
+	 * phase 3 the ice beam becomes IceBoss's fan of three beams and the
 	 * lightning strikes more often, like CloudBoss's phase 2.
 	 */
 	#createTeleportAttack({
-		phaseTwo = false,
-	}: { phaseTwo?: boolean } = {}): Creator {
+		phaseThree = false,
+	}: { phaseThree?: boolean } = {}): Creator {
 		return seq(
 			act(TeleportToPlatform, 300, {
 				targetPosition: () => this.#getTeleportTarget(),
@@ -755,8 +791,8 @@ export class FinalBoss extends BaseMonster {
 			random(
 				{},
 				this.#createSeedVolley(),
-				this.#createIceBeam(phaseTwo ? [-25, 0, 25] : [0]),
-				phaseTwo
+				this.#createIceBeam(phaseThree ? [-25, 0, 25] : [0]),
+				phaseThree
 					? this.#createLightningVolley(5, 650)
 					: this.#createLightningVolley(),
 				seq(
@@ -975,15 +1011,6 @@ export class FinalBoss extends BaseMonster {
 			x: point.x - (this.body.center.x - this.x),
 			y: point.y - (this.body.center.y - this.y),
 		};
-	}
-
-	/**
-	 * A platform in one of the walled-off quadrants, preferring ones far from
-	 * the player.
-	 */
-	#getRetreatTarget(): { x: number; y: number } | undefined {
-		const quadrant = this.#pickFarFromPlayer(this.#getQuadrants());
-		return quadrant ? this.#toSpritePosition(quadrant.platform) : undefined;
 	}
 
 	/**
