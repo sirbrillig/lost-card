@@ -716,6 +716,12 @@ export class Game extends Scene {
 			}
 			this.debugToggleDarkRoom();
 		});
+		this.input.keyboard.on("keydown-FOUR", () => {
+			if (!isDebugModeActive) {
+				return;
+			}
+			this.debugToggleHitboxes();
+		});
 	}
 
 	isDebugHitboxesVisible(): boolean {
@@ -769,10 +775,16 @@ export class Game extends Scene {
 	}
 
 	debugGainHeart() {
-		this.#pickUpHeart();
+		// Gain two heart pieces to equal a heart
+		this.#pickUpHeartPiece();
+		this.#pickUpHeartPiece();
 	}
 
-	debugGainAllItems() {
+	debugGainPotionBottle() {
+		this.pickUpPotionBottle();
+	}
+
+	debugGainAllPowers() {
 		this.equipSword();
 		this.equipPower("WindCard");
 		this.equipPower("IceCard");
@@ -780,8 +792,9 @@ export class Game extends Scene {
 		this.equipPower("FireCard");
 		this.equipPower("SpiritCard");
 		this.equipPower("CloudCard");
-		this.setPotionTotalCount(10);
-		this.setPotionCount(8);
+	}
+
+	debugGainAllKeys() {
 		this.setKeyCount(6);
 	}
 
@@ -2715,7 +2728,7 @@ export class Game extends Scene {
 					this.#pickUpHalfHeart();
 					break;
 				case "Heart":
-					this.#pickUpHeart();
+					this.#pickUpHeartPiece();
 					break;
 				case "Key":
 					this.pickUpKey();
@@ -2813,7 +2826,7 @@ export class Game extends Scene {
 		});
 	}
 
-	#pickUpHeart() {
+	#pickUpHeartPiece() {
 		this.sound.play("heart");
 		let playerTotalHitPoints = this.getPlayerTotalHitPoints();
 		playerTotalHitPoints += 1;
@@ -2832,7 +2845,7 @@ export class Game extends Scene {
 		);
 		if (currentHalfHearts) {
 			saveDataToRegistry(this.registry, "playerHalfHearts", 0);
-			this.#pickUpHeart();
+			this.#pickUpHeartPiece();
 			this.showDialog({
 				heading: "Half a heart",
 				text: "You have collected two of these. You gain a full heart!",

@@ -153,30 +153,42 @@ export class Debug extends Scene {
 				game.debugGainHeart();
 				this.#close();
 			}),
-			new MenuItem("Gain all items", () => {
-				game.debugGainAllItems();
+			new MenuItem("Gain a potion bottle", () => {
+				game.debugGainPotionBottle();
+				this.#close();
+			}),
+			new MenuItem("Gain all powers", () => {
+				game.debugGainAllPowers();
+				this.#close();
+			}),
+			new MenuItem("Gain all keys", () => {
+				game.debugGainAllKeys();
 				this.#close();
 			}),
 			new MenuItem("Gain all auras", () => {
 				game.debugGainAllAuras();
 				this.#close();
 			}),
+			new MenuItem("Gain an aura crystal", () => {
+				game.pickUpAuraCrystal();
+				this.#close();
+			}),
 			new MenuItem(
-				() => `Invincible: ${onOff(game.isDebugInvincible())} (2)`,
+				() => `Invincible: ${onOff(game.isDebugInvincible())} (toggle: 2)`,
 				() => {
 					game.debugToggleInvincible();
 					this.#refreshMenu();
 				}
 			),
 			new MenuItem(
-				() => `Darkness: ${onOff(game.isRoomDark)} (3)`,
+				() => `Darkness: ${onOff(game.isRoomDark)} (toggle: 3)`,
 				() => {
 					game.debugToggleDarkRoom();
 					this.#refreshMenu();
 				}
 			),
 			new MenuItem(
-				() => `Hitboxes: ${onOff(game.isDebugHitboxesVisible())}`,
+				() => `Hitboxes: ${onOff(game.isDebugHitboxesVisible())} (toggle: 4)`,
 				() => {
 					game.debugToggleHitboxes();
 					this.#refreshMenu();
