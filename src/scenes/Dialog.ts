@@ -24,9 +24,23 @@ export class Dialog extends Scene {
 		);
 
 		const panelWidth = this.cameras.main.width - 10;
+
+		this.title = this.add
+			.bitmapText(
+				panelTopLeft.x + 10,
+				panelTopLeft.y + 8,
+				"RetroGamingWhiteSmall",
+				data.heading,
+				12
+			)
+			.setMaxWidth(panelWidth - 15)
+			.setOrigin(0)
+			.setDepth(1);
+
 		const panelHeight = (() => {
 			if (!data.text) {
-				return 30;
+				// Grow to fit the heading if it wraps onto multiple lines.
+				return Math.max(30, this.title.height + 18);
 			}
 			if (data.text.length > 60) {
 				return this.cameras.main.height - 70;
@@ -46,17 +60,6 @@ export class Dialog extends Scene {
 				8,
 				8
 			)
-			.setOrigin(0);
-
-		this.title = this.add
-			.bitmapText(
-				panelTopLeft.x + 10,
-				panelTopLeft.y + 8,
-				"RetroGamingWhiteSmall",
-				data.heading,
-				12
-			)
-			.setMaxWidth(panelWidth - 15)
 			.setOrigin(0);
 
 		if (data.text) {

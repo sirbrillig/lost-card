@@ -144,7 +144,8 @@ export class Game extends Scene {
 	#shieldBubble: Phaser.GameObjects.Arc | undefined;
 	#cayoteTimer: Phaser.Time.TimerEvent | undefined;
 	#featherFloatEmitter:
-		Phaser.GameObjects.Particles.ParticleEmitter | undefined;
+		| Phaser.GameObjects.Particles.ParticleEmitter
+		| undefined;
 	cachedTilesInRoom: Phaser.Tilemaps.Tile[] | undefined;
 	#lastPlayerPosition: Phaser.Math.Vector2 | undefined;
 
@@ -239,7 +240,8 @@ export class Game extends Scene {
 
 	#handlePowerCollideTile(
 		tile:
-			Phaser.Tilemaps.Tile | Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
+			| Phaser.Tilemaps.Tile
+			| Phaser.Types.Physics.Arcade.SpriteWithDynamicBody
 	): void {
 		if (
 			isTilemapTile(tile) &&
@@ -678,14 +680,14 @@ export class Game extends Scene {
 		}
 		const cheatCode = "lostcard";
 		let successfulCheatCode = "";
-		let isCheatMode = false;
+		let isDebugModeActive = false;
 		this.input.keyboard.on("keydown", (data: { key: string }) => {
 			if (cheatCode.startsWith(successfulCheatCode + data.key)) {
 				successfulCheatCode = successfulCheatCode + data.key;
 				if (cheatCode === successfulCheatCode) {
 					this.appearSound.play();
-					this.showNotice("Debug mode", 1500);
-					isCheatMode = true;
+					this.showNotice("Debug mode: press 1 for menu", 1500);
+					isDebugModeActive = true;
 				}
 			} else {
 				successfulCheatCode = "";
@@ -693,99 +695,107 @@ export class Game extends Scene {
 		});
 
 		this.input.keyboard.on("keydown-ONE", () => {
-			if (!isCheatMode) {
-				return;
-			}
-			// Cheat: show hitboxes
-			if (this.debugGraphic) {
-				DebugMode.delete("hitboxes");
-				this.debugGraphic.destroy();
-				this.debugGraphic = undefined;
-				this.layerDebugGraphic?.destroy();
-				this.layerDebugGraphic = undefined;
-			} else {
-				DebugMode.set("hitboxes", true);
-				this.debugGraphic = this.physics.world.createDebugGraphic();
-				this.layerDebugGraphic = this.add.graphics();
-				this.landLayer.renderDebug(this.layerDebugGraphic, {
-					tileColor: null,
-					collidingTileColor: new Phaser.Display.Color(243, 134, 48, 200),
-					faceColor: new Phaser.Display.Color(40, 39, 37, 255),
-				});
-			}
-		});
-		this.input.keyboard.on("keydown-TWO", () => {
-			if (!isCheatMode) {
-				return;
-			}
-			if (this.getPlayerHitPoints() <= 0) {
-				return;
-			}
-			// Cheat: restore all HP
-			this.restorePlayerHitPoints();
-		});
-		this.input.keyboard.on("keydown-THREE", () => {
-			if (!isCheatMode) {
-				return;
-			}
-			// Cheat: gain all items
-			this.equipSword();
-			this.equipPower("WindCard");
-			this.equipPower("IceCard");
-			this.equipPower("PlantCard");
-			this.equipPower("FireCard");
-			this.equipPower("SpiritCard");
-			this.equipPower("CloudCard");
-			this.setPotionTotalCount(10);
-			this.setPotionCount(8);
-			this.setKeyCount(6);
-		});
-
-		this.input.keyboard.on("keydown-FOUR", () => {
-			if (!isCheatMode) {
-				return;
-			}
-			// Cheat: gain all auras
-			this.equipSword();
-			auraOrder.forEach((card) => {
-				this.equipAura(card);
-			});
-		});
-
-		this.input.keyboard.on("keydown-FIVE", () => {
-			if (!isCheatMode) {
-				return;
-			}
-			// Cheat: be invincible
-			InvinciblePlayerEffect.set("cheat", !InvinciblePlayerEffect.get("cheat"));
-		});
-
-		this.input.keyboard.on("keydown-SIX", () => {
-			if (!isCheatMode) {
+			if (!isDebugModeActive) {
 				return;
 			}
 			this.scene.pause("Game");
 			this.scene.pause("Overlay");
 			this.scene.launch("Debug");
 		});
-		this.input.keyboard.on("keydown-SEVEN", () => {
-			if (!isCheatMode) {
+
+		this.input.keyboard.on("keydown-TWO", () => {
+			if (!isDebugModeActive) {
 				return;
 			}
-			this.showNotice("Printed save data", 1500);
-			const saveData = loadSavedData();
-			console.log(JSON.stringify(saveData));
+			this.debugToggleInvincible();
 		});
-		this.input.keyboard.on("keydown-EIGHT", () => {
-			if (!isCheatMode) {
+
+		this.input.keyboard.on("keydown-THREE", () => {
+			if (!isDebugModeActive) {
 				return;
 			}
-			if (this.isRoomDark) {
-				this.disableDarkRoom();
-			} else {
-				this.enableDarkRoom();
-			}
+			this.debugToggleDarkRoom();
 		});
+	}
+
+	isDebugHitboxesVisible(): boolean {
+		return Boolean(this.debugGraphic);
+	}
+
+	debugToggleHitboxes() {
+		if (this.debugGraphic) {
+			DebugMode.delete("hitboxes");
+			this.debugGraphic.destroy();
+			this.debugGraphic = undefined;
+			this.layerDebugGraphic?.destroy();
+			this.layerDebugGraphic = undefined;
+		} else {
+			DebugMode.set("hitboxes", true);
+			this.debugGraphic = this.physics.world.createDebugGraphic();
+			this.layerDebugGraphic = this.add.graphics();
+			this.landLayer.renderDebug(this.layerDebugGraphic, {
+				tileColor: null,
+				collidingTileColor: new Phaser.Display.Color(243, 134, 48, 200),
+				faceColor: new Phaser.Display.Color(40, 39, 37, 255),
+			});
+		}
+	}
+
+	isDebugInvincible(): boolean {
+		return Boolean(InvinciblePlayerEffect.get("cheat"));
+	}
+
+	debugToggleInvincible() {
+		InvinciblePlayerEffect.set("cheat", !this.isDebugInvincible());
+		this.showNotice(
+			`Invincible: ${this.isDebugInvincible() ? "on" : "off"}`,
+			1000
+		);
+	}
+
+	debugToggleDarkRoom() {
+		if (this.isRoomDark) {
+			this.disableDarkRoom();
+		} else {
+			this.enableDarkRoom();
+		}
+	}
+
+	debugRestoreHitPoints() {
+		if (this.getPlayerHitPoints() <= 0) {
+			return;
+		}
+		this.restorePlayerHitPoints();
+	}
+
+	debugGainHeart() {
+		this.#pickUpHeart();
+	}
+
+	debugGainAllItems() {
+		this.equipSword();
+		this.equipPower("WindCard");
+		this.equipPower("IceCard");
+		this.equipPower("PlantCard");
+		this.equipPower("FireCard");
+		this.equipPower("SpiritCard");
+		this.equipPower("CloudCard");
+		this.setPotionTotalCount(10);
+		this.setPotionCount(8);
+		this.setKeyCount(6);
+	}
+
+	debugGainAllAuras() {
+		this.equipSword();
+		auraOrder.forEach((card) => {
+			this.equipAura(card);
+		});
+	}
+
+	debugPrintSaveData() {
+		this.showNotice("Printed save data", 1500);
+		const saveData = loadSavedData();
+		console.log(JSON.stringify(saveData));
 	}
 
 	usePotion() {

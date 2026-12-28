@@ -8,17 +8,22 @@ import {
 } from "../lib/shared";
 import { MainEvents } from "../lib/MainEvents";
 import { getMap } from "../lib/components";
+import type { Game } from "./Game";
 
 const lineHeight = 14;
 const startHeight = 12;
 
 class MenuItem {
-	title: string;
+	#title: string | (() => string);
 	action: () => void;
 
-	constructor(title: string, action: () => void) {
-		this.title = title;
+	constructor(title: string | (() => string), action: () => void) {
+		this.#title = title;
 		this.action = action;
+	}
+
+	get title(): string {
+		return typeof this.#title === "function" ? this.#title() : this.#title;
 	}
 }
 
@@ -129,12 +134,70 @@ export class Debug extends Scene {
 		this.#renderMenu(menu);
 	}
 
+	#getGame(): Game {
+		return this.scene.get("Game") as Game;
+	}
+
 	#getMainMenu(): Menu {
+		const game = this.#getGame();
+		const onOff = (value: boolean) => (value ? "on" : "off");
 		return new Menu("Debug", [
 			new MenuItem("Teleport", () => {
 				this.#changeMenu(this.#getTeleportMenu());
 			}),
+			new MenuItem("Restore HP", () => {
+				game.debugRestoreHitPoints();
+				this.#close();
+			}),
+			new MenuItem("Gain a heart", () => {
+				game.debugGainHeart();
+				this.#close();
+			}),
+			new MenuItem("Gain all items", () => {
+				game.debugGainAllItems();
+				this.#close();
+			}),
+			new MenuItem("Gain all auras", () => {
+				game.debugGainAllAuras();
+				this.#close();
+			}),
+			new MenuItem(
+				() => `Invincible: ${onOff(game.isDebugInvincible())} (2)`,
+				() => {
+					game.debugToggleInvincible();
+					this.#refreshMenu();
+				}
+			),
+			new MenuItem(
+				() => `Darkness: ${onOff(game.isRoomDark)} (3)`,
+				() => {
+					game.debugToggleDarkRoom();
+					this.#refreshMenu();
+				}
+			),
+			new MenuItem(
+				() => `Hitboxes: ${onOff(game.isDebugHitboxesVisible())}`,
+				() => {
+					game.debugToggleHitboxes();
+					this.#refreshMenu();
+				}
+			),
+			new MenuItem("Print save data", () => {
+				game.debugPrintSaveData();
+				this.#close();
+			}),
 		]);
+	}
+
+	// Re-render the current menu in place, keeping the selection.
+	#refreshMenu(): void {
+		const menu = this.#menuManager.getActiveMenu();
+		if (!menu) {
+			return;
+		}
+		this.#menuItemText.forEach((text, index) => {
+			text.setText(menu.items[index]?.title ?? "");
+		});
 	}
 
 	#getTeleportMenu(): Menu {
@@ -215,6 +278,12 @@ export class Debug extends Scene {
 			throw new Error("Keyboard could not be loaded");
 		}
 		this.cursors = cursors;
+		this.input.keyboard?.on("keydown-ONE", () => {
+			this.#close();
+		});
+		this.input.keyboard?.on("keydown-ESC", () => {
+			this.#close();
+		});
 
 		this.input.gamepad?.on("down", () => {
 			if (this.input.gamepad?.pad1?.A) {
