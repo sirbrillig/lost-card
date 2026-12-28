@@ -1,13 +1,11 @@
-import { Idle, LaserSight, Leap } from "../lib/behaviors";
+import { Idle, Leap } from "../lib/behaviors";
+import { act, fresh, loop, tree, withAim } from "../lib/behaviorTree";
 import { EnemyManager } from "../lib/EnemyManager";
 import { BaseMonster } from "./BaseMonster";
-
-type AllStates = "idle" | "target" | "leap";
 
 export class IceHopper extends BaseMonster {
 	hitPoints: number = 10;
 	primaryColor: number = 0x39b7e0;
-	#targetPosition: { x: number; y: number };
 
 	constructor(
 		scene: Phaser.Scene,
@@ -57,8 +55,8 @@ export class IceHopper extends BaseMonster {
 		});
 	}
 
-	getInitialState(): AllStates {
-		return "idle";
+	getInitialState() {
+		return "main";
 	}
 
 	doesCollideWithTile() {
@@ -66,24 +64,19 @@ export class IceHopper extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		switch (state) {
-			case "idle":
-				this.nextState = "target";
+		return tree(
+			state,
+			loop(
 				// FIXME: set idle animation based on direction of player
-				return new Idle(state, "down", Phaser.Math.Between(800, 1200));
-			case "target":
-				this.nextState = "leap";
-				return new LaserSight(state, {
-					isHidden: true,
-					maxLength: Phaser.Math.Between(40, 70),
-					onTarget: (target: { x: number; y: number }) =>
-						(this.#targetPosition = target),
-				});
-			case "leap":
-				this.nextState = "idle";
-				return new Leap(state, {
-					targetPosition: this.#targetPosition,
-				});
-		}
+				fresh(() => act(Idle, "down", Phaser.Math.Between(800, 1200))),
+				// Each hop is a different length.
+				fresh(() =>
+					withAim(
+						{ isHidden: true, maxLength: Phaser.Math.Between(40, 70) },
+						(target) => act(Leap, { targetPosition: target })
+					)
+				)
+			)
+		);
 	}
 }

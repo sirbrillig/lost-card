@@ -30,8 +30,9 @@ import {
 	seq,
 	tree,
 	wait,
+	withAim,
 } from "../lib/behaviorTree";
-import { bossFight, enrage, healthBelow, withAim } from "../lib/bossBehaviors";
+import { bossFight, enrage, healthBelow } from "../lib/bossBehaviors";
 import { DataKeys, Events } from "../lib/shared";
 import { BaseMonster } from "./BaseMonster";
 import { MountainMonster } from "./MountainMonster";

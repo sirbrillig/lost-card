@@ -41,9 +41,6 @@ type TelegraphOptions = NonNullable<ConstructorParameters<typeof Telegraph>[1]>;
 type WaitForActiveOptions = NonNullable<
 	ConstructorParameters<typeof WaitForActive>[1]
 >;
-type LaserSightOptions = NonNullable<
-	ConstructorParameters<typeof LaserSight>[1]
->;
 
 /**
  * A phase after the first. `name` must be unique per boss since it's used to
@@ -148,34 +145,6 @@ export function returnHome(
 }
 
 /**
- * Show a laser aimed at the player, then attack where it pointed. The aim
- * line is visible and drawn from the boss's center unless told otherwise.
- *
- * ```ts
- * withAim({ color, postAttackTime: 500 }, (target) =>
- * 	act(VineLash, { targetPosition: target })
- * )
- * ```
- */
-export function withAim(
-	laser: Omit<LaserSightOptions, "onTarget">,
-	attack: (target: () => Point | undefined) => Creator
-): Creator {
-	let target: Point | undefined;
-	return seq(
-		act(LaserSight, {
-			isHidden: false,
-			fromCenter: true,
-			...laser,
-			onTarget: (aimedAt) => {
-				target = aimedAt;
-			},
-		}),
-		attack(() => target)
-	);
-}
-
-/**
  * Outline the area around the boss while it winds up, then blast it. The
  * telegraph lasts as long as the warning; `recovery` is the pause after.
  */
@@ -267,8 +236,6 @@ export function iceBeams({
 		parallel(
 			...angleOffsets.map((angleOffset, index) =>
 				act(LaserSight, {
-					isHidden: false,
-					fromCenter: true,
 					color,
 					postAttackTime: 700,
 					angleOffset,

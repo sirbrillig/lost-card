@@ -6,6 +6,7 @@ import {
 	InDarkness,
 	Interrupt,
 	Inverter,
+	LaserSight,
 	Once,
 	Parallel,
 	RandomSelector,
@@ -26,7 +27,8 @@ import {
  * options passed to `act()` never change. Anything that changes during a
  * fight should be read by a node while it runs instead, eg: `check()` for a
  * condition, `cycle()` to take turns, or an option that accepts a function.
- * If two phases need different options, build a branch for each.
+ * If two phases need different options, build a branch for each. For options
+ * that should change every time (eg: a random duration), use `fresh()`.
  *
  * ```ts
  * constructNewBehaviorFor(state: string) {
@@ -205,10 +207,48 @@ export function dark(
 }
 
 /**
+ * Build the child again each time this node runs, so its options can change
+ * every time, eg: `fresh(() => act(Idle, "down", Phaser.Math.Between(800, 1200)))`.
+ */
+export function fresh(build: () => Creator): Creator {
+	return () => build()();
+}
+
+/**
  * Do nothing for `ms` milliseconds.
  */
 export function wait(ms: number): Creator {
 	return () => new Wait(nodeName, ms);
+}
+
+type Point = { x: number; y: number };
+type LaserSightOptions = NonNullable<
+	ConstructorParameters<typeof LaserSight>[1]
+>;
+
+/**
+ * Aim a laser at the player, then attack where it pointed.
+ *
+ * ```ts
+ * withAim({ color, postAttackTime: 500 }, (target) =>
+ * 	act(VineLash, { targetPosition: target })
+ * )
+ * ```
+ */
+export function withAim(
+	laser: Omit<LaserSightOptions, "onTarget">,
+	attack: (target: () => Point | undefined) => Creator
+): Creator {
+	let target: Point | undefined;
+	return seq(
+		act(LaserSight, {
+			...laser,
+			onTarget: (aimedAt) => {
+				target = aimedAt;
+			},
+		}),
+		attack(() => target)
+	);
 }
 
 /**

@@ -27,6 +27,7 @@ import {
 	sel,
 	seq,
 	tree,
+	withAim,
 } from "../lib/behaviorTree";
 import {
 	bossFight,
@@ -35,7 +36,6 @@ import {
 	healthBelow,
 	seedVolley,
 	shockwaveBurst,
-	withAim,
 } from "../lib/bossBehaviors";
 import { Flower } from "./Flower";
 import { BaseMonster } from "./BaseMonster";

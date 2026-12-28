@@ -576,7 +576,7 @@ export class Leap implements Behavior {
 	#jumpHeight = 30;
 	#shakeOnLand: boolean = false;
 	#postAttackTime: number = 0;
-	#targetPosition: { x: number; y: number } | undefined = undefined;
+	#getTargetPosition: () => { x: number; y: number } | undefined;
 	#inPlace = false;
 	name: string;
 
@@ -587,7 +587,10 @@ export class Leap implements Behavior {
 			jumpHeight?: number;
 			shakeOnLand?: boolean;
 			postAttackTime?: number;
-			targetPosition?: { x: number; y: number };
+			// Land here instead of on the player. A function is called when the
+			// leap starts (eg: to use where a LaserSight aimed).
+			targetPosition?:
+				{ x: number; y: number } | (() => { x: number; y: number } | undefined);
 			/**
 			 * Jump straight up and land where the leap started.
 			 */
@@ -598,7 +601,11 @@ export class Leap implements Behavior {
 		this.#inPlace = options?.inPlace ?? false;
 		this.#jumpTime = options?.jumpTime ?? this.#jumpTime;
 		this.#jumpHeight = options?.jumpHeight ?? this.#jumpHeight;
-		this.#targetPosition = options?.targetPosition;
+		const targetPosition = options?.targetPosition;
+		this.#getTargetPosition =
+			typeof targetPosition === "function"
+				? targetPosition
+				: () => targetPosition;
 		this.#shakeOnLand = options?.shakeOnLand ?? this.#shakeOnLand;
 		this.#postAttackTime = options?.postAttackTime ?? this.#postAttackTime;
 	}
@@ -614,7 +621,7 @@ export class Leap implements Behavior {
 		const player = getPlayerOrThrow();
 		const target = this.#inPlace
 			? { x: sprite.body.center.x, y: sprite.body.center.y }
-			: (this.#targetPosition ?? player);
+			: (this.#getTargetPosition() ?? player);
 		const shadow = createShadowSprite({
 			scene: sprite.scene,
 			x: sprite.body.center.x,
@@ -5019,8 +5026,7 @@ export class LaserSight implements Behavior {
 	#maxLength = 500;
 	#minLength = 1;
 	#color = 0xff0000;
-	#isHidden = true;
-	#fromCenter = false;
+	#isHidden = false;
 	#angleOffset = 0;
 	#onTarget: undefined | ((target: { x: number; y: number }) => void);
 	#effect: Phaser.GameObjects.Graphics | undefined;
@@ -5043,13 +5049,11 @@ export class LaserSight implements Behavior {
 			speed?: number;
 			postAttackTime?: number;
 			color?: number;
+			// Pick the target without drawing the line (eg: to choose where to hop).
 			isHidden?: boolean;
 			maxLength?: number;
 			// Extend the line past the player to at least this length.
 			minLength?: number;
-			// Aim from the center of the sprite to the center of the player rather
-			// than from corner to corner. Better for large sprites.
-			fromCenter?: boolean;
 			// Aim this many degrees away from the player (eg: for a spread).
 			angleOffset?: number;
 			onTarget: undefined | ((target: { x: number; y: number }) => void);
@@ -5062,7 +5066,6 @@ export class LaserSight implements Behavior {
 		this.#isHidden = options?.isHidden ?? this.#isHidden;
 		this.#maxLength = options?.maxLength ?? this.#maxLength;
 		this.#minLength = options?.minLength ?? this.#minLength;
-		this.#fromCenter = options?.fromCenter ?? this.#fromCenter;
 		this.#angleOffset = options?.angleOffset ?? this.#angleOffset;
 		this.#onTarget = options?.onTarget;
 	}
@@ -5078,12 +5081,8 @@ export class LaserSight implements Behavior {
 		if (!player.body) {
 			throw new Error("Could not update monster");
 		}
-		const start = this.#fromCenter
-			? { x: sprite.body.center.x, y: sprite.body.center.y }
-			: { x: sprite.body.x, y: sprite.body.y };
-		const playerTarget = this.#fromCenter
-			? { x: player.body.center.x, y: player.body.center.y }
-			: { x: player.body.x, y: player.body.y };
+		const start = { x: sprite.body.center.x, y: sprite.body.center.y };
+		const playerTarget = { x: player.body.center.x, y: player.body.center.y };
 		const originalTarget = Phaser.Math.RotateAround(
 			{ ...playerTarget },
 			start.x,

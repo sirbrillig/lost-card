@@ -1,12 +1,10 @@
-import { WaitForActive, LaserSight, Leap } from "../lib/behaviors";
+import { WaitForActive, Leap } from "../lib/behaviors";
+import { act, fresh, loop, tree, withAim } from "../lib/behaviorTree";
 import { EnemyManager } from "../lib/EnemyManager";
 import { BaseMonster } from "./BaseMonster";
 
-type AllStates = "idle" | "target" | "leap";
-
 export class HopPot extends BaseMonster {
 	hitPoints: number = 6;
-	#targetPosition: { x: number; y: number };
 
 	constructor(
 		scene: Phaser.Scene,
@@ -19,32 +17,27 @@ export class HopPot extends BaseMonster {
 
 	initSprites() {}
 
-	getInitialState(): AllStates {
-		return "idle";
+	getInitialState() {
+		return "main";
 	}
 
 	constructNewBehaviorFor(state: string) {
-		switch (state) {
-			case "idle":
-				this.nextState = "target";
-				return new WaitForActive(state, {
-					distance: 50,
-				});
-			case "target":
-				this.nextState = "leap";
-				return new LaserSight(state, {
-					isHidden: true,
-					postAttackTime: Phaser.Math.Between(300, 700),
-					maxLength: Phaser.Math.Between(15, 40),
-					onTarget: (target: { x: number; y: number }) =>
-						(this.#targetPosition = target),
-				});
-			case "leap":
-				this.nextState = "idle";
-				return new Leap(state, {
-					jumpTime: 800,
-					targetPosition: this.#targetPosition,
-				});
-		}
+		return tree(
+			state,
+			loop(
+				act(WaitForActive, { distance: 50 }),
+				// Each hop is a different length after a different pause.
+				fresh(() =>
+					withAim(
+						{
+							isHidden: true,
+							postAttackTime: Phaser.Math.Between(300, 700),
+							maxLength: Phaser.Math.Between(15, 40),
+						},
+						(target) => act(Leap, { jumpTime: 800, targetPosition: target })
+					)
+				)
+			)
+		);
 	}
 }
