@@ -1,4 +1,5 @@
 import type { Behavior } from "./Behavior";
+import { getPlayerOrThrow } from "./components";
 import {
 	Check,
 	Do,
@@ -168,6 +169,16 @@ export function not(creator: Creator): Creator {
 }
 
 /**
+ * Run the child but succeed even if it fails.
+ */
+export function optional(creator: Creator): Creator {
+	return sel(
+		creator,
+		run(() => {})
+	);
+}
+
+/**
  * Succeed if the condition is true, otherwise fail.
  */
 export function check(condition: () => boolean): Creator {
@@ -198,4 +209,24 @@ export function dark(
  */
 export function wait(ms: number): Creator {
 	return () => new Wait(nodeName, ms);
+}
+
+/**
+ * True if the player's center is within `range` of the sprite's center. Use
+ * with `check()`, eg: `check(() => isPlayerWithin(this, 64))`.
+ */
+export function isPlayerWithin(
+	sprite: Phaser.GameObjects.Sprite,
+	range: number
+): boolean {
+	const body = sprite.body as Phaser.Physics.Arcade.Body | null;
+	if (!body) {
+		return false;
+	}
+	return (
+		Phaser.Math.Distance.BetweenPoints(
+			body.center,
+			getPlayerOrThrow().body.center
+		) <= range
+	);
 }

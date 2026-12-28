@@ -2,28 +2,26 @@ import { DataKeys } from "../lib/shared";
 import { isTileWithPropertiesObject } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
-	WaitForActive,
-	Roar,
 	RandomlyWalk,
 	DiveBomb,
 	StormStrike,
-	LightningBolt,
 	Telegraph,
 	Tired,
 } from "../lib/behaviors";
 import {
 	type Creator,
 	act,
-	check,
 	cycle,
-	loop,
-	once,
 	random,
-	sel,
 	seq,
 	tree,
-	wait,
 } from "../lib/behaviorTree";
+import {
+	bossFight,
+	enrage,
+	healthBelow,
+	lightningVolley,
+} from "../lib/bossBehaviors";
 import { BaseMonster } from "./BaseMonster";
 
 const stormColor = 0xfff27a;
@@ -121,20 +119,17 @@ export class CloudBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
-				),
-				sel(
-					seq(
-						check(() => this.getHealthRatio() <= 0.5),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "enrage",
+						when: healthBelow(this, 0.5),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseTwoCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -160,12 +155,7 @@ export class CloudBoss extends BaseMonster {
 	 * At half health the boss roars and calls down the eye of the storm.
 	 */
 	#createEnrage(): Creator {
-		return seq(
-			act(Roar),
-			// The roar stuns the player so give them a moment to get moving.
-			wait(400),
-			this.#createEyeOfTheStorm()
-		);
+		return enrage(this.#createEyeOfTheStorm());
 	}
 
 	/**
@@ -270,24 +260,12 @@ export class CloudBoss extends BaseMonster {
 		);
 	}
 
-	// The last bolt is big enough that it's easiest to dash away from it.
 	#createLightningVolley(count = 3, warnTime = 800): Creator {
-		const bolts = Array.from({ length: count - 1 }, () =>
-			act(LightningBolt, { radius: 18, warnTime, color: stormColor })
-		);
-		return seq(
-			act(Telegraph, {
-				duration: 600,
-				squash: -0.2,
-				charge: stormColor,
-			}),
-			...bolts,
-			act(LightningBolt, {
-				radius: 40,
-				warnTime: warnTime - 100,
-				color: stormColor,
-			}),
-			act(Tired, { duration: 1300 })
-		);
+		return lightningVolley({
+			color: stormColor,
+			rest: act(Tired, { duration: 1300 }),
+			count,
+			warnTime,
+		});
 	}
 }

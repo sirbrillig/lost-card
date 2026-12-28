@@ -5,13 +5,8 @@ import {
 } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
-	WaitForActive,
-	Roar,
 	LeftRightMarch,
-	IceBeam,
-	PowerUp,
 	FireWall,
-	LaserSight,
 	Telegraph,
 	Tired,
 	Burrow,
@@ -25,8 +20,7 @@ import {
 	act,
 	check,
 	cycle,
-	loop,
-	once,
+	isPlayerWithin,
 	parallel,
 	random,
 	sel,
@@ -34,6 +28,13 @@ import {
 	tree,
 	wait,
 } from "../lib/behaviorTree";
+import {
+	bossFight,
+	enrage,
+	healthBelow,
+	iceBeams,
+	shockwaveBurst,
+} from "../lib/bossBehaviors";
 import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { BaseMonster } from "./BaseMonster";
 
@@ -119,20 +120,17 @@ export class IceBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
-				),
-				sel(
-					seq(
-						check(() => this.getHealthRatio() <= 0.5),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "enrage",
+						when: healthBelow(this, 0.5),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseTwoCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -148,12 +146,7 @@ export class IceBoss extends BaseMonster {
 	 * the player. The rumble gives them time to get clear.
 	 */
 	#createEnrage(): Creator {
-		return seq(
-			act(Roar),
-			// The roar stuns the player so give them a moment to get moving.
-			wait(400),
-			this.#createDive()
-		);
+		return enrage(this.#createDive());
 	}
 
 	/**
@@ -165,7 +158,7 @@ export class IceBoss extends BaseMonster {
 			act(LeftRightMarch, { speed: 80, minWalkTime: 600, maxWalkTime: 1200 }),
 			sel(
 				seq(
-					check(() => this.#isPlayerClose()),
+					check(() => isPlayerWithin(this, closeRange)),
 					this.#createFrostNova()
 				),
 				random(
@@ -175,19 +168,6 @@ export class IceBoss extends BaseMonster {
 					this.#createDive()
 				)
 			)
-		);
-	}
-
-	#isPlayerClose(): boolean {
-		if (!this.body) {
-			return false;
-		}
-		const player = getPlayerOrThrow();
-		return (
-			Phaser.Math.Distance.BetweenPoints(
-				this.body.center,
-				player.body.center
-			) <= closeRange
 		);
 	}
 
@@ -224,29 +204,8 @@ export class IceBoss extends BaseMonster {
 	 * its own aim line pointed.
 	 */
 	#createBeams(angleOffsets: number[]): Creator {
-		const targets: Array<{ x: number; y: number } | undefined> = [];
 		return seq(
-			act(PowerUp),
-			parallel(
-				...angleOffsets.map((angleOffset, index) =>
-					act(LaserSight, {
-						isHidden: false,
-						fromCenter: true,
-						color: iceColor,
-						postAttackTime: 700,
-						angleOffset,
-						onTarget: (aimedAt) => {
-							targets[index] = aimedAt;
-						},
-					})
-				)
-			),
-			// Fire where the lasers aimed.
-			parallel(
-				...angleOffsets.map((_, index) =>
-					act(IceBeam, 150, { targetPosition: () => targets[index] })
-				)
-			),
+			iceBeams({ angleOffsets, color: iceColor }),
 			// Rest so the player can cross the new ice and hit back.
 			act(Tired, { duration: 1500, pushable: false })
 		);
@@ -328,24 +287,14 @@ export class IceBoss extends BaseMonster {
 	 * how far the blast reaches.
 	 */
 	#createFrostNova(): Creator {
-		const warnTime = 1200;
-		return seq(
-			parallel(
-				act(Telegraph, {
-					duration: warnTime,
-					squash: 0.2,
-					shake: 1,
-					flashColor: 0xffffff,
-				}),
-				act(Shockwave, {
-					radius: 56,
-					duration: 350,
-					color: iceColor,
-					warnTime,
-				})
-			),
-			wait(600)
-		);
+		return shockwaveBurst({
+			warnTime: 1200,
+			radius: 56,
+			duration: 350,
+			color: iceColor,
+			telegraph: { squash: 0.2, shake: 1, flashColor: 0xffffff },
+			recovery: 600,
+		});
 	}
 
 	/**

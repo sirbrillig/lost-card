@@ -1,13 +1,10 @@
 import { DataKeys, isTileWithPropertiesObject } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
-	WaitForActive,
-	Roar,
 	RandomlyWalk,
 	RangedFireBall,
 	FireBallRing,
 	Leap,
-	RootEruption,
 	Telegraph,
 	Tired,
 	WalkPath,
@@ -17,16 +14,20 @@ import {
 	act,
 	check,
 	cycle,
-	loop,
-	once,
-	parallel,
 	random,
 	run,
 	sel,
 	seq,
 	tree,
-	wait,
 } from "../lib/behaviorTree";
+import {
+	bossFight,
+	enrage,
+	eruptions,
+	fireFans,
+	healthBelow,
+	returnHome,
+} from "../lib/bossBehaviors";
 import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { BaseMonster } from "./BaseMonster";
 
@@ -43,9 +44,6 @@ export class FireBoss extends BaseMonster {
 	hitPoints: number = 110;
 	primaryColor = 0xb80000;
 	isBoss = true;
-	// Where to leap back to after leaping at the player. Leap keeps a reference
-	// to this so it is updated in place.
-	#homePosition = { x: 0, y: 0 };
 
 	constructor(
 		scene: Phaser.Scene,
@@ -122,20 +120,17 @@ export class FireBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
-				),
-				sel(
-					seq(
-						check(() => this.getHealthRatio() <= 0.5),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "enrage",
+						when: healthBelow(this, 0.5),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseTwoCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -157,12 +152,7 @@ export class FireBoss extends BaseMonster {
 	 * At half health the boss roars and fire erupts toward the player.
 	 */
 	#createEnrage(): Creator {
-		return seq(
-			act(Roar),
-			// The roar stuns the player so give them a moment to get moving.
-			wait(400),
-			this.#createEruption()
-		);
+		return enrage(this.#createEruption());
 	}
 
 	/**
@@ -218,20 +208,11 @@ export class FireBoss extends BaseMonster {
 	 * wherever the player went.
 	 */
 	#createEruption(): Creator {
-		const eruption = act(RootEruption, {
-			count: 18,
+		return eruptions({
 			color: fireColor,
 			appearance: "fire",
+			telegraph: { flashColor: fireColor },
 		});
-		return seq(
-			act(Telegraph, {
-				duration: 600,
-				shake: 1,
-				dust: true,
-				flashColor: fireColor,
-			}),
-			parallel(eruption, seq(wait(900), eruption), seq(wait(1800), eruption))
-		);
 	}
 
 	/**
@@ -261,20 +242,11 @@ export class FireBoss extends BaseMonster {
 	#createBreathWith(fans: number[][], restTime: number): Creator {
 		return seq(
 			act(WalkPath, { speed: 70, path: () => this.#getPathToEdge() }),
-			act(Telegraph, {
-				duration: 700,
-				squash: 0.15,
-				flashColor: fireColor,
-			}),
-			...fans.map((spread) =>
-				act(RangedFireBall, {
-					speed: 100,
-					count: 1,
-					postAttackTime: 450,
-					spread,
-				})
-			),
-			act(Tired, { duration: restTime, pushable: false })
+			fireFans({
+				fans,
+				color: fireColor,
+				rest: act(Tired, { duration: restTime, pushable: false }),
+			})
 		);
 	}
 
@@ -310,15 +282,18 @@ export class FireBoss extends BaseMonster {
 			);
 		return seq(
 			run(() => {
-				this.#homePosition.x = this.x;
-				this.#homePosition.y = this.y;
 				this.data.set(DataKeys.EnemyTouchDamage, 2);
 			}),
-			leap(600),
-			// Later leaps follow quickly; the crouch still warns that it's coming.
-			...Array.from({ length: count - 1 }, () => leap(400)),
-			act(Tired, { duration: restTime, pushable: false, statusIcon: 0 }),
-			act(Leap, { targetPosition: this.#homePosition, shakeOnLand: true }),
+			returnHome(
+				this,
+				seq(
+					leap(600),
+					// Later leaps follow quickly; the crouch still warns that it's
+					// coming.
+					...Array.from({ length: count - 1 }, () => leap(400)),
+					act(Tired, { duration: restTime, pushable: false, statusIcon: 0 })
+				)
+			),
 			run(() => {
 				this.data.set(DataKeys.EnemyTouchDamage, 1);
 			})

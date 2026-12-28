@@ -7,31 +7,24 @@ import {
 import { BlackOrb } from "./BlackOrb";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
-	WaitForActive,
 	Roar,
 	BlackOrbAttack,
 	SummonCircle,
 	TeleportToPlatform,
-	RangedFireBall,
-	IceBeam,
-	SeedVolley,
 	DashTowardPlayer,
 	Shockwave,
 	ThrowRocks,
 	Telegraph,
 	Tired,
-	PowerUp,
-	LaserSight,
 	LightningBolt,
 } from "../lib/behaviors";
 import {
 	type Creator,
 	act,
 	check,
-	loop,
+	isPlayerWithin,
 	loopWhile,
-	once,
-	parallel,
+	optional,
 	random,
 	repeat,
 	run,
@@ -41,6 +34,17 @@ import {
 	until,
 	wait,
 } from "../lib/behaviorTree";
+import {
+	bossFight,
+	bossIntro,
+	dashesThroughPlayer,
+	fireFans,
+	healthBelow,
+	iceBeams,
+	lightningVolley,
+	seedVolley,
+	shockwaveBurst,
+} from "../lib/bossBehaviors";
 import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { BaseMonster } from "./BaseMonster";
 
@@ -149,7 +153,6 @@ export class FinalBoss extends BaseMonster {
 
 	#orbAngle = 0;
 	#orbSpinDegreesPerSecond = orbSpinDegreesPerSecond;
-	#wasHitBySeed = false;
 	#spawnPosition: { x: number; y: number };
 	#openFloor: Phaser.Tilemaps.Tile[] | undefined;
 	#isResting = false;
@@ -233,28 +236,24 @@ export class FinalBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(
-						act(WaitForActive, { distance: 80, invulnerable: true }),
-						act(Roar)
-					)
-				),
-				sel(
-					seq(
-						check(() => this.#isSiegeOver()),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseThreeCycle()
-					),
-					seq(
-						check(() => this.getHealthRatio() <= phaseTwoHealthRatio),
-						once("siege", act(Roar)),
-						this.#createSiege()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				intro: bossIntro({ distance: 80 }),
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "siege",
+						when: healthBelow(this, phaseTwoHealthRatio),
+						start: act(Roar),
+						cycle: this.#createSiege(),
+					},
+					{
+						name: "enrage",
+						when: () => this.#isSiegeOver(),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseThreeCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -334,7 +333,9 @@ export class FinalBoss extends BaseMonster {
 			run(() => {
 				this.#siegeStartHitPoints = this.hitPoints;
 			}),
-			sel(
+			// The visit can end in the middle of a barrage (eg: if the player does
+			// damage from outside), which stops the loop with a failure.
+			optional(
 				loopWhile(
 					() => !this.#isSiegeVisitOver(),
 					sel(
@@ -351,10 +352,7 @@ export class FinalBoss extends BaseMonster {
 							)
 						)
 					)
-				),
-				// The visit can end in the middle of a barrage (eg: if the player
-				// does damage from outside), which stops the loop with a failure.
-				run(() => {})
+				)
 			),
 			this.#createBlast(),
 			run(() => {
@@ -475,7 +473,9 @@ export class FinalBoss extends BaseMonster {
 	 */
 	#createSiegeIceBeams(): Creator {
 		return seq(
-			this.#whilePlayerOutside(this.#createIceBeamShot([-25, 0, 25])),
+			this.#whilePlayerOutside(
+				iceBeams({ angleOffsets: [-25, 0, 25], color: iceColor })
+			),
 			this.#createSiegePause()
 		);
 	}
@@ -559,20 +559,14 @@ export class FinalBoss extends BaseMonster {
 					this.#createSiegeRocks(),
 					this.#createSiegeLightning(),
 					this.#createSiegeIceBeams(),
-				].map((barrage) =>
-					sel(
-						barrage,
-						run(() => {})
-					)
-				)
+				].map(optional)
 			),
-			sel(
+			optional(
 				seq(
 					check(() => this.#isPlayerInSiegeQuadrant()),
 					act(Telegraph, { duration: 300, flashColor: 0xffffff }),
 					this.#rest(retreatRestTime)
-				),
-				run(() => {})
+				)
 			),
 			run(() => {
 				this.#siegeQuadrant = undefined;
@@ -621,7 +615,14 @@ export class FinalBoss extends BaseMonster {
 	}: { speed?: number; delay?: number; restTime?: number } = {}): Creator {
 		const orb = sel(
 			seq(
-				check(() => this.#isOrbRingBroken() && this.#isPlayerNear()),
+				check(
+					() =>
+						this.#isOrbRingBroken() &&
+						// Orbs can be destroyed in other ways, so only blame the player
+						// if they are close enough to have done it (and to be caught by
+						// the burst).
+						isPlayerWithin(this, orbBurstTriggerDistance)
+				),
 				this.#createOrbBurst()
 			),
 			act(BlackOrbAttack, speed, delay)
@@ -643,22 +644,6 @@ export class FinalBoss extends BaseMonster {
 		);
 	}
 
-	/**
-	 * Orbs can be destroyed in other ways, so only blame the player if they
-	 * are close enough to have done it (and to be caught by the burst).
-	 */
-	#isPlayerNear(): boolean {
-		if (!this.body) {
-			return false;
-		}
-		return (
-			Phaser.Math.Distance.BetweenPoints(
-				this.body.center,
-				getPlayerOrThrow().body.center
-			) <= orbBurstTriggerDistance
-		);
-	}
-
 	#createOrbBurst(): Creator {
 		return seq(
 			run(() => {
@@ -673,24 +658,14 @@ export class FinalBoss extends BaseMonster {
 	 * Blast everything near the boss after a warning.
 	 */
 	#createBlast(): Creator {
-		const warnTime = 1000;
-		return seq(
-			parallel(
-				act(Telegraph, {
-					duration: warnTime,
-					squash: 0.2,
-					shake: 1,
-					flashColor: this.primaryColor,
-				}),
-				act(Shockwave, {
-					radius: 64,
-					duration: 350,
-					color: this.primaryColor,
-					warnTime,
-				})
-			),
-			wait(400)
-		);
+		return shockwaveBurst({
+			warnTime: 1000,
+			radius: 64,
+			duration: 350,
+			color: this.primaryColor,
+			telegraph: { squash: 0.2, shake: 1, flashColor: this.primaryColor },
+			recovery: 400,
+		});
 	}
 
 	/**
@@ -703,20 +678,6 @@ export class FinalBoss extends BaseMonster {
 		firstCrouch = 800,
 		crouch = 650,
 	}: { count?: number; firstCrouch?: number; crouch?: number } = {}): Creator {
-		const dash = (crouch: number) =>
-			seq(
-				act(Telegraph, {
-					duration: crouch,
-					squash: 0.2,
-					flashColor: this.primaryColor,
-				}),
-				act(DashTowardPlayer, {
-					speed: 220,
-					postAttackTime: 1500,
-					finishOnArrival: true,
-					targetPosition: () => this.#getDashTarget(),
-				})
-			);
 		return seq(
 			act(Telegraph, {
 				duration: 700,
@@ -724,8 +685,14 @@ export class FinalBoss extends BaseMonster {
 				flashColor: 0xffffff,
 				sound: "holy",
 			}),
-			dash(firstCrouch),
-			...Array.from({ length: count - 1 }, () => dash(crouch)),
+			dashesThroughPlayer({
+				count,
+				firstCrouch,
+				crouch,
+				speed: 220,
+				flashColor: this.primaryColor,
+				target: () => this.#getDashTarget(),
+			}),
 			this.#rest()
 		);
 	}
@@ -762,18 +729,7 @@ export class FinalBoss extends BaseMonster {
 			[-40, -20, 0, 20, 40],
 		]
 	): Creator {
-		return seq(
-			act(Telegraph, { duration: 700, squash: 0.15, flashColor: fireColor }),
-			...fans.map((spread) =>
-				act(RangedFireBall, {
-					speed: 100,
-					count: 1,
-					postAttackTime: 450,
-					spread,
-				})
-			),
-			this.#rest()
-		);
+		return fireFans({ fans, color: fireColor, rest: this.#rest() });
 	}
 
 	/**
@@ -792,9 +748,12 @@ export class FinalBoss extends BaseMonster {
 				{},
 				this.#createSeedVolley(),
 				this.#createIceBeam(phaseThree ? [-25, 0, 25] : [0]),
-				phaseThree
-					? this.#createLightningVolley(5, 650)
-					: this.#createLightningVolley(),
+				lightningVolley({
+					color: stormColor,
+					rest: this.#rest(),
+					count: phaseThree ? 5 : 3,
+					warnTime: phaseThree ? 650 : 800,
+				}),
 				seq(
 					act(Telegraph, { duration: 700, shake: 1, dust: true }),
 					act(ThrowRocks, {
@@ -810,94 +769,25 @@ export class FinalBoss extends BaseMonster {
 	}
 
 	/**
-	 * CloudBoss's lightning: strikes land where the player is standing, the
-	 * last one bigger.
-	 */
-	#createLightningVolley(count = 3, warnTime = 800): Creator {
-		const bolts = Array.from({ length: count - 1 }, () =>
-			act(LightningBolt, { radius: 18, warnTime, color: stormColor })
-		);
-		return seq(
-			act(Telegraph, {
-				duration: 600,
-				squash: -0.2,
-				charge: stormColor,
-			}),
-			...bolts,
-			act(LightningBolt, {
-				radius: 40,
-				warnTime: warnTime - 100,
-				color: stormColor,
-			}),
-			this.#rest()
-		);
-	}
-
-	/**
 	 * PlantBoss's seeds: they chase the player, stop and flash, then dash.
 	 * Knocking one back into the boss with the sword makes it rest longer.
 	 */
 	#createSeedVolley(): Creator {
-		return seq(
-			act(Telegraph, {
-				duration: 700,
-				squash: 0.15,
-				flashColor: seedColor,
-				sound: "plant",
-			}),
-			run(() => {
-				this.#wasHitBySeed = false;
-			}),
-			act(SeedVolley, {
-				count: 3,
-				delayBetweenSeeds: 550,
-				speed: 55,
-				onReflectHit: () => {
-					this.#wasHitBySeed = true;
-				},
-			}),
-			sel(
-				seq(
-					check(() => this.#wasHitBySeed),
-					this.#rest(3000)
-				),
-				this.#rest()
-			)
-		);
+		return seedVolley({
+			count: 3,
+			delayBetweenSeeds: 550,
+			speed: 55,
+			color: seedColor,
+			onReflect: this.#rest(3000),
+			otherwise: this.#rest(),
+		});
 	}
 
 	/**
-	 * IceBoss's beam: charge up, show where each beam will go (at these angles
-	 * in degrees away from the player), then fire there.
+	 * IceBoss's beam (at these angles in degrees away from the player).
 	 */
 	#createIceBeam(angleOffsets: number[]): Creator {
-		return seq(this.#createIceBeamShot(angleOffsets), this.#rest());
-	}
-
-	#createIceBeamShot(angleOffsets: number[]): Creator {
-		const targets: Array<{ x: number; y: number } | undefined> = [];
-		return seq(
-			act(PowerUp),
-			parallel(
-				...angleOffsets.map((angleOffset, index) =>
-					act(LaserSight, {
-						isHidden: false,
-						fromCenter: true,
-						color: iceColor,
-						postAttackTime: 700,
-						angleOffset,
-						onTarget: (aimedAt) => {
-							targets[index] = aimedAt;
-						},
-					})
-				)
-			),
-			parallel(
-				...angleOffsets.map((_, index) =>
-					act(IceBeam, 150, { targetPosition: () => targets[index] })
-				)
-			)
-		);
+		return seq(iceBeams({ angleOffsets, color: iceColor }), this.#rest());
 	}
 
 	/**

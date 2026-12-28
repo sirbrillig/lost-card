@@ -2,8 +2,6 @@ import { DataKeys, hasXandY, isTileWithPropertiesObject } from "../lib/shared";
 import { getActiveRoom, getMap, getPlayerOrThrow } from "../lib/components";
 import { EnemyManager } from "../lib/EnemyManager";
 import {
-	WaitForActive,
-	Roar,
 	RandomlyWalk,
 	SlashTowardPlayer,
 	RandomTeleport,
@@ -11,26 +9,29 @@ import {
 	SpiritOrbRing,
 	Leap,
 	FollowPlayer,
-	DashTowardPlayer,
 	Telegraph,
 	Tired,
 } from "../lib/behaviors";
 import {
 	type Creator,
 	act,
-	check,
 	cycle,
 	dark,
-	loop,
-	once,
+	optional,
 	parallel,
 	random,
 	run,
-	sel,
 	seq,
 	tree,
 	wait,
 } from "../lib/behaviorTree";
+import {
+	bossFight,
+	dashesThroughPlayer,
+	enrage,
+	healthBelow,
+	returnHome,
+} from "../lib/bossBehaviors";
 import { BaseMonster } from "./BaseMonster";
 
 // A pale version of the boss's color that stands out in the dark.
@@ -49,9 +50,6 @@ export class SpiritBoss extends BaseMonster {
 	hitPoints: number = 110;
 	primaryColor = 0x23a487;
 	isBoss = true;
-	// Where to leap back to after leaping to the alcove. Leap keeps a reference
-	// to this so it is updated in place.
-	#homePosition = { x: 0, y: 0 };
 	#isInAlcove = false;
 	// While dashing as a ghost the boss passes through the walls inside the
 	// room (but not its outer walls).
@@ -134,20 +132,17 @@ export class SpiritBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
-				),
-				sel(
-					seq(
-						check(() => this.getHealthRatio() <= 0.5),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "enrage",
+						when: healthBelow(this, 0.5),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseTwoCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -169,12 +164,7 @@ export class SpiritBoss extends BaseMonster {
 	 * At half health the boss roars and runs the wall gauntlet.
 	 */
 	#createEnrage(): Creator {
-		return seq(
-			act(Roar),
-			// The roar stuns the player so give them a moment to get moving.
-			wait(400),
-			this.#createWallGauntlet()
-		);
+		return enrage(this.#createWallGauntlet());
 	}
 
 	/**
@@ -241,17 +231,19 @@ export class SpiritBoss extends BaseMonster {
 	 */
 	#createAlcoveAttack(attack: Creator, restTime: number): Creator {
 		return seq(
-			run(() => {
-				this.#homePosition.x = this.x;
-				this.#homePosition.y = this.y;
-				this.#isInAlcove = true;
-			}),
-			act(Leap, { targetPosition: this.#getJumpTarget() }),
-			attack,
-			run(() => {
-				this.#isInAlcove = false;
-			}),
-			act(Leap, { targetPosition: this.#homePosition, shakeOnLand: true }),
+			returnHome(
+				this,
+				seq(
+					run(() => {
+						this.#isInAlcove = true;
+					}),
+					act(Leap, { targetPosition: this.#getJumpTarget() }),
+					attack,
+					run(() => {
+						this.#isInAlcove = false;
+					})
+				)
+			),
 			act(Tired, { duration: restTime, pushable: false, statusIcon: 0 })
 		);
 	}
@@ -297,22 +289,6 @@ export class SpiritBoss extends BaseMonster {
 	 * and needs to rest.
 	 */
 	#createSpectralDash(count = 3, speed = 220, crouchTime = 400): Creator {
-		const dash = (crouch: number) =>
-			seq(
-				act(Telegraph, {
-					duration: crouch,
-					squash: 0.2,
-					flashColor: this.primaryColor,
-				}),
-				// Dash through the player (and any walls in the way) to an open spot
-				// on the other side.
-				act(DashTowardPlayer, {
-					speed,
-					postAttackTime: 1500,
-					finishOnArrival: true,
-					targetPosition: () => this.#getDashTarget(),
-				})
-			);
 		return seq(
 			act(Telegraph, {
 				duration: 700,
@@ -325,12 +301,17 @@ export class SpiritBoss extends BaseMonster {
 				this.#isPhasing = true;
 			}),
 			// Always become solid again, even if a dash fails.
-			sel(
-				seq(
-					dash(crouchTime + 100),
-					...Array.from({ length: count - 1 }, () => dash(crouchTime))
-				),
-				run(() => undefined)
+			optional(
+				dashesThroughPlayer({
+					count,
+					firstCrouch: crouchTime + 100,
+					crouch: crouchTime,
+					speed,
+					flashColor: this.primaryColor,
+					// Through the player (and any walls in the way) to an open spot on
+					// the other side.
+					target: () => this.#getDashTarget(),
+				})
 			),
 			run(() => {
 				this.setAlpha(1);

@@ -1,7 +1,5 @@
 import { EnemyManager } from "../lib/EnemyManager";
 import {
-	WaitForActive,
-	Roar,
 	SpawnEnemies,
 	LeftRightMarch,
 	ThrowRocks,
@@ -10,7 +8,6 @@ import {
 	HasClearPath,
 	BackAway,
 	Telegraph,
-	LaserSight,
 	DashTowardPlayer,
 	ShakeCamera,
 	Tired,
@@ -24,8 +21,7 @@ import {
 	act,
 	check,
 	cycle,
-	loop,
-	once,
+	isPlayerWithin,
 	parallel,
 	random,
 	repeat,
@@ -35,7 +31,7 @@ import {
 	tree,
 	wait,
 } from "../lib/behaviorTree";
-import { getPlayerOrThrow } from "../lib/components";
+import { bossFight, enrage, healthBelow, withAim } from "../lib/bossBehaviors";
 import { DataKeys, Events } from "../lib/shared";
 import { BaseMonster } from "./BaseMonster";
 import { MountainMonster } from "./MountainMonster";
@@ -153,20 +149,17 @@ export class MountainBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
-				),
-				sel(
-					seq(
-						check(() => this.getHealthRatio() <= 0.5),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "enrage",
+						when: healthBelow(this, 0.5),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseTwoCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -213,16 +206,15 @@ export class MountainBoss extends BaseMonster {
 				this.setTint(this.#enragedTint);
 				this.data.set(DataKeys.EnemyTouchDamage, 2);
 			}),
-			act(Roar),
-			// The roar stuns the player so give them a moment to get moving.
-			wait(400),
-			act(ThrowRocks, {
-				speed: 550,
-				rockCount: 6,
-				delayBeforeEnd: 400,
-				delayBetweenRocks: 100,
-				aroundMonster: { minRadius: 40, maxRadius: 120 },
-			})
+			enrage(
+				act(ThrowRocks, {
+					speed: 550,
+					rockCount: 6,
+					delayBeforeEnd: 400,
+					delayBetweenRocks: 100,
+					aroundMonster: { minRadius: 40, maxRadius: 120 },
+				})
+			)
 		);
 	}
 
@@ -242,7 +234,7 @@ export class MountainBoss extends BaseMonster {
 			}),
 			sel(
 				seq(
-					check(() => this.#isPlayerClose()),
+					check(() => isPlayerWithin(this, closeRange)),
 					random(
 						{ avoidRepeatKey: "phase-two-close-attack" },
 						this.#createStompRing(),
@@ -256,19 +248,6 @@ export class MountainBoss extends BaseMonster {
 					this.#createBurrowAttack()
 				)
 			)
-		);
-	}
-
-	#isPlayerClose(): boolean {
-		if (!this.body) {
-			return false;
-		}
-		const player = getPlayerOrThrow();
-		return (
-			Phaser.Math.Distance.BetweenPoints(
-				this.body.center,
-				player.body.center
-			) <= closeRange
 		);
 	}
 
@@ -466,7 +445,6 @@ export class MountainBoss extends BaseMonster {
 	 */
 	#createCharge(options?: ChargeOptions): Creator {
 		const chargeColor = 0xff3b1f;
-		let target: { x: number; y: number } | undefined;
 		return seq(
 			act(BackAway, { speed: 30, duration: 400 }),
 			act(Telegraph, {
@@ -475,35 +453,29 @@ export class MountainBoss extends BaseMonster {
 				flashColor: chargeColor,
 				dust: true,
 			}),
-			act(LaserSight, {
-				isHidden: false,
-				fromCenter: true,
-				minLength: 300,
-				color: chargeColor,
-				postAttackTime: 900,
-				onTarget: (aimedAt) => {
-					target = aimedAt;
-				},
-			}),
-			sel(
-				// Crashed into a wall.
-				seq(
-					act(DashTowardPlayer, {
-						speed: options?.enraged ? 250 : 220,
-						postAttackTime: 2000,
-						doNotStop: true,
-						stopOnWall: true,
-						// Charge where the laser aimed.
-						targetPosition: () => target,
-					}),
-					parallel(
-						act(ShakeCamera, { duration: 500 }),
-						this.#createShockwave()
-					),
-					options?.quickRecovery ? wait(300) : this.#createCrashRecovery()
-				),
-				// Never hit a wall.
-				wait(600)
+			withAim(
+				{ minLength: 300, color: chargeColor, postAttackTime: 900 },
+				(target) =>
+					sel(
+						// Crashed into a wall.
+						seq(
+							act(DashTowardPlayer, {
+								speed: options?.enraged ? 250 : 220,
+								postAttackTime: 2000,
+								doNotStop: true,
+								stopOnWall: true,
+								// Charge where the laser aimed.
+								targetPosition: target,
+							}),
+							parallel(
+								act(ShakeCamera, { duration: 500 }),
+								this.#createShockwave()
+							),
+							options?.quickRecovery ? wait(300) : this.#createCrashRecovery()
+						),
+						// Never hit a wall.
+						wait(600)
+					)
 			)
 		);
 	}

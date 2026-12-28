@@ -8,17 +8,10 @@ import {
 import { EnemyManager } from "../lib/EnemyManager";
 import {
 	Poof,
-	WaitForActive,
-	Roar,
 	RandomlyWalk,
-	SeedVolley,
-	Shockwave,
-	Telegraph,
 	Tired,
 	SpawnEnemies,
 	TeleportToPlatform,
-	LaserSight,
-	RootEruption,
 	VineLash,
 } from "../lib/behaviors";
 import {
@@ -26,20 +19,27 @@ import {
 	act,
 	check,
 	cycle,
+	isPlayerWithin,
+	optional,
 	random,
-	loop,
-	once,
-	parallel,
 	repeat,
 	run,
 	sel,
 	seq,
 	tree,
-	wait,
 } from "../lib/behaviorTree";
+import {
+	bossFight,
+	enrage,
+	eruptions,
+	healthBelow,
+	seedVolley,
+	shockwaveBurst,
+	withAim,
+} from "../lib/bossBehaviors";
 import { Flower } from "./Flower";
 import { BaseMonster } from "./BaseMonster";
-import { getMap, getActiveRoom, getPlayerOrThrow } from "../lib/components";
+import { getMap, getActiveRoom } from "../lib/components";
 
 const seedSpeed = 55;
 
@@ -61,7 +61,6 @@ export class PlantBoss extends BaseMonster {
 	currentSide: "left" | "right" = "left";
 	monsters: BaseMonster[] = [];
 	#previousFlowerTiles: Phaser.Tilemaps.Tile[] = [];
-	#wasHitBySeed = false;
 	#didCatchPlayer = false;
 
 	constructor(
@@ -139,20 +138,17 @@ export class PlantBoss extends BaseMonster {
 	constructNewBehaviorFor(state: string) {
 		return tree(
 			state,
-			loop(
-				once(
-					"intro",
-					seq(act(WaitForActive, { invulnerable: true }), act(Roar))
-				),
-				sel(
-					seq(
-						check(() => this.getHealthRatio() <= 0.5),
-						once("enrage", this.#createEnrage()),
-						this.#createPhaseTwoCycle()
-					),
-					this.#createPhaseOneCycle()
-				)
-			)
+			bossFight({
+				phases: [
+					this.#createPhaseOneCycle(),
+					{
+						name: "enrage",
+						when: healthBelow(this, 0.5),
+						start: this.#createEnrage(),
+						cycle: this.#createPhaseTwoCycle(),
+					},
+				],
+			})
 		);
 	}
 
@@ -164,7 +160,7 @@ export class PlantBoss extends BaseMonster {
 		return seq(
 			sel(
 				seq(
-					check(() => this.#isPlayerClose()),
+					check(() => isPlayerWithin(this, closeRange)),
 					this.#createThornBurst()
 				),
 				this.#createSeedVolley(3, 550)
@@ -187,12 +183,7 @@ export class PlantBoss extends BaseMonster {
 	 * At half health the boss roars and shows off its new roots.
 	 */
 	#createEnrage(): Creator {
-		return seq(
-			act(Roar),
-			// The roar stuns the player so give them a moment to get moving.
-			wait(400),
-			this.#createRootEruption()
-		);
+		return enrage(this.#createRootEruption());
 	}
 
 	/**
@@ -204,7 +195,7 @@ export class PlantBoss extends BaseMonster {
 			act(RandomlyWalk, { speed: 85, minWalkTime: 500, maxWalkTime: 1200 }),
 			sel(
 				seq(
-					check(() => this.#isPlayerClose()),
+					check(() => isPlayerWithin(this, closeRange)),
 					this.#createThornBurst({ warnTime: 700, radius: 56 })
 				),
 				random(
@@ -237,19 +228,6 @@ export class PlantBoss extends BaseMonster {
 		);
 	}
 
-	#isPlayerClose(): boolean {
-		if (!this.body) {
-			return false;
-		}
-		const player = getPlayerOrThrow();
-		return (
-			Phaser.Math.Distance.BetweenPoints(
-				this.body.center,
-				player.body.center
-			) <= closeRange
-		);
-	}
-
 	/**
 	 * The boss shakes and thorns burst out of the ground around it. The warning
 	 * outlines exactly how far they reach.
@@ -258,23 +236,14 @@ export class PlantBoss extends BaseMonster {
 		warnTime = 900,
 		radius = 48,
 	}: { warnTime?: number; radius?: number } = {}): Creator {
-		return seq(
-			parallel(
-				act(Telegraph, {
-					duration: warnTime,
-					shake: 1,
-					dust: true,
-					flashColor: 0xffffff,
-				}),
-				act(Shockwave, {
-					radius,
-					duration: 300,
-					color: thornColor,
-					warnTime,
-				})
-			),
-			wait(600)
-		);
+		return shockwaveBurst({
+			warnTime,
+			radius,
+			duration: 300,
+			color: thornColor,
+			telegraph: { shake: 1, dust: true, flashColor: 0xffffff },
+			recovery: 600,
+		});
 	}
 
 	/**
@@ -282,18 +251,7 @@ export class PlantBoss extends BaseMonster {
 	 * burst. Two more lines follow, each aimed at wherever the player went.
 	 */
 	#createRootEruption(): Creator {
-		const eruption = act(RootEruption, {
-			count: 18,
-			color: thornColor,
-		});
-		return seq(
-			act(Telegraph, {
-				duration: 600,
-				shake: 1,
-				dust: true,
-			}),
-			parallel(eruption, seq(wait(900), eruption), seq(wait(1800), eruption))
-		);
+		return eruptions({ color: thornColor });
 	}
 
 	/**
@@ -303,33 +261,26 @@ export class PlantBoss extends BaseMonster {
 	 * afterward so the player can hit it.
 	 */
 	#createVineGrapple(): Creator {
-		let target: { x: number; y: number } | undefined;
 		return seq(
-			act(LaserSight, {
-				isHidden: false,
-				fromCenter: true,
-				color: vineColor,
-				postAttackTime: 500,
-				onTarget: (aimedAt) => {
-					target = aimedAt;
-				},
-			}),
-			run(() => {
-				this.#didCatchPlayer = false;
-			}),
-			act(VineLash, {
-				length: 320,
-				targetPosition: () => target,
-				onCatch: () => {
-					this.#didCatchPlayer = true;
-				},
-			}),
-			sel(
+			withAim({ color: vineColor, postAttackTime: 500 }, (target) =>
+				seq(
+					run(() => {
+						this.#didCatchPlayer = false;
+					}),
+					act(VineLash, {
+						length: 320,
+						targetPosition: target,
+						onCatch: () => {
+							this.#didCatchPlayer = true;
+						},
+					})
+				)
+			),
+			optional(
 				seq(
 					check(() => this.#didCatchPlayer),
 					this.#createThornBurst()
-				),
-				run(() => {})
+				)
 			),
 			act(Tired, { duration: 1500, pushable: false })
 		);
@@ -342,32 +293,13 @@ export class PlantBoss extends BaseMonster {
 	 * to grapple over and attack.
 	 */
 	#createSeedVolley(count: number, delayBetweenSeeds: number): Creator {
-		return seq(
-			act(Telegraph, {
-				duration: 700,
-				squash: 0.15,
-				flashColor: 0x7dff5a,
-				sound: "plant",
-			}),
-			act(SeedVolley, {
-				count,
-				delayBetweenSeeds,
-				speed: seedSpeed,
-				onReflectHit: () => {
-					this.#wasHitBySeed = true;
-				},
-			}),
-			sel(
-				seq(
-					check(() => this.#wasHitBySeed),
-					run(() => {
-						this.#wasHitBySeed = false;
-					}),
-					act(Tired, { duration: 2500, pushable: false, statusIcon: 0 })
-				),
-				run(() => {})
-			)
-		);
+		return seedVolley({
+			count,
+			delayBetweenSeeds,
+			speed: seedSpeed,
+			color: vineColor,
+			onReflect: act(Tired, { duration: 2500, pushable: false, statusIcon: 0 }),
+		});
 	}
 
 	#createSummonFlowers(): Creator {
