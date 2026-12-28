@@ -781,7 +781,7 @@ export class Game extends Scene {
 	}
 
 	debugGainPotionBottle() {
-		this.pickUpPotionBottle();
+		this.#gainPotionBottle();
 	}
 
 	debugGainAllPowers() {
@@ -2987,15 +2987,8 @@ export class Game extends Scene {
 	}
 
 	pickUpPotionBottle() {
-		this.appearSound.play();
-		this.appearSound.on(Phaser.Sound.Events.COMPLETE, () => {
-			this.stopSoundEffects();
-		});
-
-		this.restorePlayerHitPoints();
-		if (this.getPotionTotalCount() === 0) {
-			this.setPotionTotalCount(config.initialPotionCount);
-			this.restorePlayerPotions();
+		const isFirstBottle = this.#gainPotionBottle();
+		if (isFirstBottle) {
 			this.showDialog({
 				heading: "A magic potion bottle!",
 				text: `Hold ${
@@ -3003,13 +2996,31 @@ export class Game extends Scene {
 				} to restore your health. You can refill the bottle using potion vials found around the kingdoms.`,
 			});
 		} else {
-			this.setPotionTotalCount(this.getPotionTotalCount() + 1);
-			this.restorePlayerPotions();
 			this.showDialog({
 				heading: "A magic potion bottle!",
 				text: "The amount of potion you can carry has increased!",
 			});
 		}
+	}
+
+	/**
+	 * Returns true if this was the first potion bottle.
+	 */
+	#gainPotionBottle(): boolean {
+		this.appearSound.play();
+		this.appearSound.on(Phaser.Sound.Events.COMPLETE, () => {
+			this.stopSoundEffects();
+		});
+
+		this.restorePlayerHitPoints();
+		const isFirstBottle = this.getPotionTotalCount() === 0;
+		if (isFirstBottle) {
+			this.setPotionTotalCount(config.initialPotionCount);
+		} else {
+			this.setPotionTotalCount(this.getPotionTotalCount() + 1);
+		}
+		this.restorePlayerPotions();
+		return isFirstBottle;
 	}
 
 	pickUpSword() {

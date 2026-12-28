@@ -9,6 +9,7 @@ import {
 import { MainEvents } from "../lib/MainEvents";
 import { getMap } from "../lib/components";
 import type { Game } from "./Game";
+import type { Overlay } from "./Overlay";
 
 const lineHeight = 14;
 const startHeight = 12;
@@ -151,11 +152,11 @@ export class Debug extends Scene {
 			}),
 			new MenuItem("Gain a heart", () => {
 				game.debugGainHeart();
-				this.#close();
+				this.#refreshOverlay();
 			}),
 			new MenuItem("Gain a potion bottle", () => {
 				game.debugGainPotionBottle();
-				this.#close();
+				this.#refreshOverlay();
 			}),
 			new MenuItem("Gain all powers", () => {
 				game.debugGainAllPowers();
@@ -311,6 +312,12 @@ export class Debug extends Scene {
 				this.#changeSelectionBy(1);
 			}
 		});
+	}
+
+	// The Overlay is paused while this menu is open, so redraw it manually to
+	// show changes made behind the menu.
+	#refreshOverlay(): void {
+		(this.scene.get("Overlay") as Overlay).update();
 	}
 
 	#close(): void {
