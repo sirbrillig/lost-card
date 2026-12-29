@@ -30083,7 +30083,7 @@
                  "type":"",
                  "visible":true,
                  "width":16,
-                 "x":2768,
+                 "x":2784,
                  "y":912
                 }, 
                 {
@@ -30117,7 +30117,7 @@
                  "visible":true,
                  "width":16,
                  "x":2768,
-                 "y":928
+                 "y":912
                 }, 
                 {
                  "gid":2260,
@@ -34528,6 +34528,52 @@
                  "width":16,
                  "x":3392,
                  "y":224
+                }, 
+                {
+                 "gid":3019,
+                 "height":16,
+                 "id":2180,
+                 "name":"",
+                 "properties":[
+                        {
+                         "name":"affectedBySword",
+                         "type":"bool",
+                         "value":true
+                        }, 
+                        {
+                         "name":"ignoredByPlantCard",
+                         "type":"bool",
+                         "value":true
+                        }],
+                 "rotation":0,
+                 "type":"",
+                 "visible":true,
+                 "width":16,
+                 "x":2320,
+                 "y":1120
+                }, 
+                {
+                 "gid":3019,
+                 "height":16,
+                 "id":2181,
+                 "name":"",
+                 "properties":[
+                        {
+                         "name":"affectedBySword",
+                         "type":"bool",
+                         "value":true
+                        }, 
+                        {
+                         "name":"ignoredByPlantCard",
+                         "type":"bool",
+                         "value":true
+                        }],
+                 "rotation":0,
+                 "type":"",
+                 "visible":true,
+                 "width":16,
+                 "x":2288,
+                 "y":1136
                 }],
          "opacity":1,
          "type":"objectgroup",
@@ -35977,7 +36023,7 @@
          "y":0
         }],
  "nextlayerid":21,
- "nextobjectid":2180,
+ "nextobjectid":2182,
  "orientation":"orthogonal",
  "renderorder":"right-down",
  "tiledversion":"1.11.1",
