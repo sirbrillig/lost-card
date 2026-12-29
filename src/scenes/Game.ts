@@ -1208,7 +1208,10 @@ export class Game extends Scene {
 			callback: this.recordObjectIdOnSprite.bind(this),
 		}).map((sprite) => {
 			// Make the hitbox of each Transient slightly smaller than its image.
-			sprite.body.setSize(sprite.body.width * 0.75, sprite.body.height * 0.75);
+			// Keep the gap between adjacent Transients smaller than the player's
+			// movement hitbox (see `playerHitBoxHeight`) or they can walk between
+			// them.
+			sprite.body.setSize(sprite.body.width * 0.875, sprite.body.height * 0.875);
 			this.#setUpOneWayGate(sprite);
 			return sprite;
 		});
