@@ -1,10 +1,9 @@
 import { TeleportToWater, PowerUp, RangedIceBall } from "../lib/behaviors";
+import { type Creator, act, loop, tree } from "../lib/behaviorTree";
 import { DataKeys } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import { isTileWithPropertiesObject } from "../lib/shared";
 import { BaseMonster } from "./BaseMonster";
-
-type AllStates = "waterteleport" | "powerup" | "iceball";
 
 export class WaterDipper extends BaseMonster {
 	hitPoints: number = 35;
@@ -44,21 +43,23 @@ export class WaterDipper extends BaseMonster {
 
 	initSprites() {}
 
-	getInitialState(): AllStates {
-		return "waterteleport";
+	getInitialState() {
+		return "main";
 	}
 
 	constructNewBehaviorFor(state: string) {
-		switch (state) {
-			case "waterteleport":
-				this.nextState = "powerup";
-				return new TeleportToWater(state);
-			case "powerup":
-				this.nextState = "iceball";
-				return new PowerUp(state);
-			case "iceball":
-				this.nextState = "waterteleport";
-				return new RangedIceBall(state, 50, 1000);
-		}
+		return tree(state, this.#createMainCycle());
+	}
+
+	/**
+	 * Pop up somewhere in the water, charge, and throw a slow ice ball at the
+	 * player.
+	 */
+	#createMainCycle(): Creator {
+		return loop(
+			act(TeleportToWater),
+			act(PowerUp),
+			act(RangedIceBall, 50, 1000)
+		);
 	}
 }
