@@ -1102,6 +1102,8 @@ export class Game extends Scene {
 				});
 				this.saveSound.play();
 				this.saveGame();
+				this.restorePlayerHitPoints();
+				this.restorePlayerPotions();
 			}
 		);
 	}
@@ -1211,7 +1213,10 @@ export class Game extends Scene {
 			// Keep the gap between adjacent Transients smaller than the player's
 			// movement hitbox (see `playerHitBoxHeight`) or they can walk between
 			// them.
-			sprite.body.setSize(sprite.body.width * 0.875, sprite.body.height * 0.875);
+			sprite.body.setSize(
+				sprite.body.width * 0.875,
+				sprite.body.height * 0.875
+			);
 			this.#setUpOneWayGate(sprite);
 			return sprite;
 		});
@@ -2689,9 +2694,6 @@ export class Game extends Scene {
 				case "PotionVial":
 					this.pickUpPotionVial();
 					break;
-				case "FullPotion":
-					this.pickUpFullPotion();
-					break;
 				case "CrownCard":
 					this.cameras.main.fadeOut(
 						1000,
@@ -2975,11 +2977,6 @@ export class Game extends Scene {
 
 	restorePlayerPotions() {
 		this.setPotionCount(this.getPotionTotalCount());
-	}
-
-	pickUpFullPotion() {
-		this.setPotionCount(this.getPotionTotalCount());
-		this.appearSound.play();
 	}
 
 	pickUpPotionVial() {

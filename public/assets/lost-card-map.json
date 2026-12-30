@@ -3790,7 +3790,7 @@
                 }, 
                 {
                  "gid":1648,
-                 "height":6.18970984425502,
+                 "height":6.18971,
                  "id":835,
                  "name":"",
                  "properties":[
@@ -19581,18 +19581,6 @@
                  "y":2224
                 }, 
                 {
-                 "gid":2792,
-                 "height":16,
-                 "id":374,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":2288,
-                 "y":304
-                }, 
-                {
                  "gid":2791,
                  "height":16,
                  "id":578,
@@ -19615,18 +19603,6 @@
                  "width":16,
                  "x":2596.15,
                  "y":2401.62
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":1211,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":3024,
-                 "y":1936
                 }, 
                 {
                  "gid":2878,
@@ -19821,84 +19797,6 @@
                  "y":3056
                 }, 
                 {
-                 "gid":2792,
-                 "height":16,
-                 "id":576,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":3376,
-                 "y":2752
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":657,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":896,
-                 "y":1312
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":659,
-                 "name":"FullPotion",
-                 "properties":[
-                        {
-                         "name":"hidden",
-                         "type":"bool",
-                         "value":true
-                        }],
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":1850.1,
-                 "y":1858.35
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":660,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":1712,
-                 "y":2736
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":662,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":2784,
-                 "y":2432
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":663,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":3456,
-                 "y":1648
-                }, 
-                {
                  "gid":2810,
                  "height":16,
                  "id":726,
@@ -19921,18 +19819,6 @@
                  "width":16,
                  "x":1648,
                  "y":2016
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":789,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":3288.95,
-                 "y":479.563
                 }, 
                 {
                  "gid":2870,
@@ -20023,18 +19909,6 @@
                  "width":16,
                  "x":2224,
                  "y":2768
-                }, 
-                {
-                 "gid":2792,
-                 "height":16,
-                 "id":1172,
-                 "name":"FullPotion",
-                 "rotation":0,
-                 "type":"",
-                 "visible":true,
-                 "width":16,
-                 "x":4080,
-                 "y":2992
                 }, 
                 {
                  "gid":2810,
@@ -20239,6 +20113,30 @@
                  "width":16,
                  "x":2080,
                  "y":2928
+                }, 
+                {
+                 "gid":2791,
+                 "height":16,
+                 "id":2182,
+                 "name":"PotionBottle",
+                 "rotation":0,
+                 "type":"",
+                 "visible":true,
+                 "width":16,
+                 "x":4064,
+                 "y":2992
+                }, 
+                {
+                 "gid":2791,
+                 "height":16,
+                 "id":2183,
+                 "name":"PotionBottle",
+                 "rotation":0,
+                 "type":"",
+                 "visible":true,
+                 "width":16,
+                 "x":3024,
+                 "y":1936
                 }],
          "opacity":1,
          "type":"objectgroup",
@@ -36033,7 +35931,7 @@
          "y":0
         }],
  "nextlayerid":21,
- "nextobjectid":2182,
+ "nextobjectid":2184,
  "orientation":"orthogonal",
  "renderorder":"right-down",
  "tiledversion":"1.11.1",
