@@ -1031,16 +1031,19 @@
   <tile id="201">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="202">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="203">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="204">
@@ -1236,11 +1239,13 @@
   <tile id="241">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="242">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="243">
@@ -1252,11 +1257,13 @@
   <tile id="244">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="245">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="246">
@@ -1447,6 +1454,7 @@
   <tile id="282">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="283">
@@ -1470,6 +1478,7 @@
   <tile id="286">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="287">
@@ -1660,11 +1669,13 @@
   <tile id="323">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="324">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="325">
@@ -1676,11 +1687,13 @@
   <tile id="326">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="327">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="328">
@@ -1877,16 +1890,19 @@
   <tile id="365">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="366">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="367">
    <properties>
     <property name="collides" type="bool" value="false"/>
+    <property name="isIce" type="bool" value="true"/>
    </properties>
   </tile>
   <tile id="368">
