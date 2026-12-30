@@ -7,7 +7,7 @@ import { BaseMonster } from "./BaseMonster";
 type AllStates = "waterteleport" | "powerup" | "iceball";
 
 export class WaterDipper extends BaseMonster {
-	hitPoints: number = 30;
+	hitPoints: number = 35;
 	primaryColor: number = 0x39b7e0;
 
 	constructor(
@@ -30,6 +30,16 @@ export class WaterDipper extends BaseMonster {
 			return false;
 		}
 		return true;
+	}
+
+	initHitbox(): void {
+		// The sprite fills most of its frame and it never walks, so use a much
+		// larger hitbox than the default so sword hits match what is drawn.
+		this.setSize(this.width * 0.7, this.height * 0.7);
+		if (!this.body) {
+			return;
+		}
+		this.setOffset(this.body.offset.x, this.body.offset.y + 3);
 	}
 
 	initSprites() {}
