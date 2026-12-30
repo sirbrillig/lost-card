@@ -1,12 +1,21 @@
 import { TeleportToWater, PowerUp, RangedIceBall } from "../lib/behaviors";
-import { type Creator, act, loop, tree } from "../lib/behaviorTree";
+import {
+	type Creator,
+	act,
+	check,
+	loop,
+	sel,
+	seq,
+	tree,
+} from "../lib/behaviorTree";
 import { DataKeys } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
 import { isTileWithPropertiesObject } from "../lib/shared";
 import { BaseMonster } from "./BaseMonster";
+import { healthBelow } from "../lib/bossBehaviors";
 
 export class WaterDipper extends BaseMonster {
-	hitPoints: number = 35;
+	hitPoints: number = 60;
 	primaryColor: number = 0x39b7e0;
 
 	constructor(
@@ -48,18 +57,42 @@ export class WaterDipper extends BaseMonster {
 	}
 
 	constructNewBehaviorFor(state: string) {
-		return tree(state, this.#createMainCycle());
+		return tree(
+			state,
+			loop(
+				sel(
+					seq(check(healthBelow(this, 0.25)), this.#createPhaseThreeCycle()),
+					seq(check(healthBelow(this, 0.5)), this.#createPhaseTwoCycle()),
+					this.#createPhaseOneCycle()
+				)
+			)
+		);
 	}
 
-	/**
-	 * Pop up somewhere in the water, charge, and throw a slow ice ball at the
-	 * player.
-	 */
-	#createMainCycle(): Creator {
-		return loop(
+	#createPhaseOneCycle(): Creator {
+		return seq(
 			act(TeleportToWater),
 			act(PowerUp),
 			act(RangedIceBall, 50, 1000)
+		);
+	}
+
+	#createPhaseTwoCycle(): Creator {
+		return seq(
+			act(TeleportToWater),
+			act(PowerUp),
+			act(RangedIceBall, 70, 500),
+			act(RangedIceBall, 70, 1000)
+		);
+	}
+
+	#createPhaseThreeCycle(): Creator {
+		return seq(
+			act(TeleportToWater),
+			act(PowerUp),
+			act(RangedIceBall, 80, 500),
+			act(RangedIceBall, 80, 500),
+			act(RangedIceBall, 80, 1000)
 		);
 	}
 }
