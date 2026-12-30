@@ -7,6 +7,7 @@ import {
 	sel,
 	seq,
 	tree,
+	until,
 } from "../lib/behaviorTree";
 import { DataKeys } from "../lib/shared";
 import { EnemyManager } from "../lib/EnemyManager";
@@ -62,8 +63,11 @@ export class WaterDipper extends BaseMonster {
 			loop(
 				sel(
 					seq(check(healthBelow(this, 0.25)), this.#createPhaseThreeCycle()),
-					seq(check(healthBelow(this, 0.5)), this.#createPhaseTwoCycle()),
-					this.#createPhaseOneCycle()
+					seq(
+						check(healthBelow(this, 0.5)),
+						until(healthBelow(this, 0.25), this.#createPhaseTwoCycle())
+					),
+					until(healthBelow(this, 0.5), this.#createPhaseOneCycle())
 				)
 			)
 		);
