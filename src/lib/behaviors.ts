@@ -1181,6 +1181,7 @@ export class TeleportToPlatform implements Behavior {
 
 export class TeleportToWater implements Behavior {
 	#postTeleportDelay = 1000;
+	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
 
 	constructor(name: string) {
@@ -1210,6 +1211,7 @@ export class TeleportToWater implements Behavior {
 			console.warn("No water tiles in room to teleport to");
 
 			goToNextState();
+			return;
 		}
 		// Choose tile at random
 		const targetTile = tiles[Phaser.Math.Between(0, tiles.length - 1)];
@@ -1219,19 +1221,26 @@ export class TeleportToWater implements Behavior {
 		sprite.scene.sound.play("holy");
 
 		// Move to next state
-		sprite.scene.time.addEvent({
+		this.#timer = sprite.scene.time.addEvent({
 			delay: this.#postTeleportDelay,
 			callback: () => {
 				goToNextState();
 			},
 		});
 	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+	}
 }
 
 export class PowerUp implements Behavior {
 	#chargeTime = 1300;
 	#scale = 1;
-	#effect: Phaser.GameObjects.Sprite;
+	#effect: Phaser.GameObjects.Sprite | undefined;
+	#sound: Sound | undefined;
+	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
 
 	constructor(
@@ -1279,23 +1288,31 @@ export class PowerUp implements Behavior {
 		effect.setAlpha(0.7);
 		effect.anims.play("powerup", true);
 		this.#effect = effect;
-		sprite.scene.sound.play("ice-charge");
+		this.#sound = sprite.scene.sound.add("ice-charge");
+		this.#sound.play();
 		sprite.once(Events.MonsterDying, () => {
-			sprite.scene?.sound.stopByKey("ice-charge");
-			effect?.destroy();
+			this.cleanUp();
 		});
 		MainEvents.once(Events.LeavingRoom, () => {
-			effect?.destroy();
+			this.cleanUp();
 		});
-		sprite.scene.time.addEvent({
+		this.#timer = sprite.scene.time.addEvent({
 			delay: this.#chargeTime,
 			callback: () => {
-				sprite?.scene?.sound.stopByKey("ice-charge");
-				effect?.destroy();
-
+				this.cleanUp();
 				goToNextState();
 			},
 		});
+	}
+
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
+		this.#sound?.stop();
+		this.#sound?.destroy();
+		this.#sound = undefined;
+		this.#effect?.destroy();
+		this.#effect = undefined;
 	}
 
 	update(sprite: Phaser.GameObjects.Sprite): void {
@@ -6410,6 +6427,7 @@ export class RangedFireBall implements Behavior {
 export class RangedIceBall implements Behavior {
 	#speed = 50;
 	#postAttackTime = 1000;
+	#timer: Phaser.Time.TimerEvent | undefined;
 	name: string;
 
 	constructor(name: string, speed: number, postAttackTime: number) {
@@ -6472,7 +6490,7 @@ export class RangedIceBall implements Behavior {
 			effect?.destroy();
 		});
 
-		sprite.scene.time.addEvent({
+		this.#timer = sprite.scene.time.addEvent({
 			delay: this.#postAttackTime,
 			callback: () => {
 				goToNextState();
@@ -6483,6 +6501,13 @@ export class RangedIceBall implements Behavior {
 			sprite?.scene?.sound?.stopByKey("ice");
 			effect?.destroy();
 		});
+	}
+
+	// This runs when the behavior finishes normally too, so it leaves the ice
+	// ball alone: once thrown it flies until it hits or fades on its own.
+	cleanUp(): void {
+		this.#timer?.remove();
+		this.#timer = undefined;
 	}
 }
 
